@@ -7,7 +7,7 @@ mod excitation;
 
 use design::LoopDesign;
 use excitation::Excitation;
-use piano_core::{synthetic_soundboard, Engine, NoteParams, FIRST_KEY, LAST_KEY};
+use piano_core::{Engine, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -164,11 +164,12 @@ impl WaveguideNote {
 pub struct CommutedEngine {
     first_key: u8,
     notes: Vec<WaveguideNote>,
+    widener: Option<Widener>,
 }
 
 impl CommutedEngine {
     pub fn new(fs: f64) -> Self {
-        let soundboard = synthetic_soundboard(fs);
+        let soundboard = Soundboard::synthetic(fs);
         Self::with_params(
             fs,
             FIRST_KEY..=LAST_KEY,
@@ -183,16 +184,17 @@ impl CommutedEngine {
         fs: f64,
         keys: RangeInclusive<u8>,
         params: impl Fn(u8) -> NoteParams,
-        soundboard: Option<&[f64]>,
+        soundboard: Option<&Soundboard>,
     ) -> Self {
         let first_key = *keys.start();
         let params: Vec<NoteParams> = keys.map(params).collect();
         // Designing a note takes up to seconds in the bass, so every core takes the next key.
         let next = AtomicUsize::new(0);
+        let middle = soundboard.map(|s| s.middle.as_slice());
         let work = || {
             let take = || params.get(next.fetch_add(1, Ordering::Relaxed));
             std::iter::from_fn(take)
-                .map(|&p| (p.key, WaveguideNote::new(p, fs, soundboard)))
+                .map(|&p| (p.key, WaveguideNote::new(p, fs, middle)))
                 .collect::<Vec<_>>()
         };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(params.len()));
@@ -207,6 +209,7 @@ impl CommutedEngine {
         Self {
             first_key,
             notes: notes.into_iter().map(|(_, s)| s).collect(),
+            widener: soundboard.map(Widener::new),
         }
     }
 }
@@ -224,6 +227,10 @@ impl Engine for CommutedEngine {
         for s in &mut self.notes {
             s.process_add(left);
         }
-        right.copy_from_slice(left);
+        if let Some(widener) = &mut self.widener {
+            widener.process(left, right);
+        } else {
+            right.copy_from_slice(left);
+        }
     }
 }

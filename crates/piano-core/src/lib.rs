@@ -14,7 +14,7 @@ pub use hammer::{hammer_speed, Hammer, HammerParams};
 pub use modes::{mode_displacement, partial_count, residual_force, Contact, ModeStep, Strike};
 pub use params::{NoteParams, FIRST_KEY, LAST_KEY};
 pub use pulse::ForcePulse;
-pub use soundboard::synthetic_soundboard;
+pub use soundboard::{Soundboard, Widener};
 pub use unison::{unison_modes, UnisonMode};
 
 pub trait Engine {

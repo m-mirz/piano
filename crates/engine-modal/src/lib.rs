@@ -1,8 +1,8 @@
 //! Modal strings: one exactly discretised damped resonator per partial and string, struck by a felt
 //! hammer.
 use piano_core::{
-    hammer_speed, partial_count, residual_force, synthetic_soundboard, Contact, Convolver, Engine,
-    ForcePulse, Hammer, ModeStep, NoteParams, FIRST_KEY, LAST_KEY,
+    hammer_speed, partial_count, residual_force, Contact, Convolver, Engine, ForcePulse, Hammer,
+    ModeStep, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 
@@ -100,12 +100,12 @@ impl ModalNote {
 pub struct ModalEngine {
     first_key: u8,
     notes: Vec<ModalNote>,
-    soundboard: Option<Convolver>,
+    soundboard: Option<(Convolver, Widener)>,
 }
 
 impl ModalEngine {
     pub fn new(fs: f64) -> Self {
-        let soundboard = synthetic_soundboard(fs);
+        let soundboard = Soundboard::synthetic(fs);
         Self::with_params(
             fs,
             FIRST_KEY..=LAST_KEY,
@@ -120,13 +120,13 @@ impl ModalEngine {
         fs: f64,
         keys: RangeInclusive<u8>,
         params: impl Fn(u8) -> NoteParams,
-        soundboard: Option<&[f64]>,
+        soundboard: Option<&Soundboard>,
     ) -> Self {
         let first_key = *keys.start();
         Self {
             first_key,
             notes: keys.map(|k| ModalNote::new(params(k), fs)).collect(),
-            soundboard: soundboard.map(Convolver::new),
+            soundboard: soundboard.map(|s| (Convolver::new(&s.middle), Widener::new(s))),
         }
     }
 }
@@ -144,10 +144,12 @@ impl Engine for ModalEngine {
         for s in &mut self.notes {
             s.process_add(left);
         }
-        if let Some(soundboard) = &mut self.soundboard {
-            soundboard.process(left);
+        if let Some((middle, widener)) = &mut self.soundboard {
+            middle.process(left);
+            widener.process(left, right);
+        } else {
+            right.copy_from_slice(left);
         }
-        right.copy_from_slice(left);
     }
 }
 

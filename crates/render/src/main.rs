@@ -1,4 +1,5 @@
-//! Renders one note to a WAV file: `render <modal|commuted> <key> <velocity> <seconds> <out.wav> [string | contact-ms]`
+//! Renders one note to a WAV file: `render <modal|commuted> <key> <velocity> <seconds> <out.wav> [bridge | string | contact-ms]`
+//! `bridge` leaves out the soundboard, so the output is the force on the bridge.
 //! `string` leaves one string on a rigid bridge without a soundboard, to measure it alone. With a contact time, a fixed
 //! force pulse also replaces the hammer. A short one excites all partials, which the analysis needs.
 //! `render params` prints the shared note parameters as CSV, for the analysis scripts.
@@ -6,7 +7,7 @@ mod wav;
 
 use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
-use piano_core::{synthetic_soundboard, Engine, NoteParams, FIRST_KEY, LAST_KEY};
+use piano_core::{Engine, NoteParams, Soundboard, FIRST_KEY, LAST_KEY};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -31,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let [name, key, velocity, seconds, path, contact @ ..] = args.as_slice() else {
         return Err(
-            "usage: render <modal|commuted> <key> <velocity 0-1> <seconds> <out.wav> [string | contact-ms]"
+            "usage: render <modal|commuted> <key> <velocity 0-1> <seconds> <out.wav> [bridge | string | contact-ms]"
                 .into(),
         );
     };
@@ -40,9 +41,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("key must be {FIRST_KEY}-{LAST_KEY}").into());
     }
     let seconds: f64 = seconds.parse()?;
-    let single = !contact.is_empty();
-    let contact: Option<f64> = match contact.first().map(String::as_str) {
-        None | Some("string") => None,
+    let mode = contact.first().map(String::as_str);
+    let single = !matches!(mode, None | Some("bridge"));
+    let contact: Option<f64> = match mode {
+        None | Some("bridge" | "string") => None,
         Some(ms) => Some(ms.parse()?),
     };
     let params = |key| {
@@ -56,8 +58,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         p
     };
-    let response = (!single).then(|| synthetic_soundboard(FS.into()));
-    let soundboard = response.as_deref();
+    let response = mode.is_none().then(|| Soundboard::synthetic(FS.into()));
+    let soundboard = response.as_ref();
     let mut engine: Box<dyn Engine> = match name.as_str() {
         "modal" => Box::new(ModalEngine::with_params(
             FS.into(),

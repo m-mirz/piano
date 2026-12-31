@@ -11,16 +11,16 @@ from pathlib import Path
 
 import numpy as np
 import soundfile
-from scipy.io import wavfile
 
 from fetch_reference import OUT as REFERENCE
 from fetch_reference import SAMPLED
-from notes import ENGINES, build, render
-from reference import from_onset, key_of
+from notes import ENGINES, build, render_stereo
+from reference import VELOCITY, from_onset, key_of
 
 OUT = Path("out/listen")
 SECONDS = 6
 # Name, then (key, velocity, start in seconds) of each note. Notes ring on, as with the pedal down.
+# Velocity is a fraction of the recording's 16 layers; the engines get the one that sounds alike.
 CLIPS = [
     ("A0, medium", [(21, 0.5, 0)]),
     ("C2, medium", [(36, 0.5, 0)]),
@@ -35,17 +35,25 @@ CLIPS = [
 ]
 
 
+def model_velocity(velocity):
+    return float(np.interp(16 * velocity, list(VELOCITY), list(VELOCITY.values())))
+
+
+def finish(fs, x):
+    fade = fs // 2
+    x[-fade:] *= np.linspace(1, 0, fade)[:, None]
+    return fs, x
+
+
 def clip(notes, engine):
     out = None
     with tempfile.TemporaryDirectory() as folder:
         for i, (key, velocity, start) in enumerate(notes):
-            fs, x = render(f"{folder}/{i}.wav", engine, key, velocity, SECONDS)
-            out = np.zeros(SECONDS * fs) if out is None else out
+            fs, x = render_stereo(f"{folder}/{i}.wav", engine, key, model_velocity(velocity), SECONDS)
+            out = np.zeros((SECONDS * fs, 2)) if out is None else out
             at = int(start * fs)
             out[at:] += x[: len(out) - at]
-    fade = fs // 2
-    out[-fade:] *= np.linspace(1, 0, fade)
-    return fs, out
+    return finish(fs, out)
 
 
 def recorded(notes):
@@ -57,23 +65,21 @@ def recorded(notes):
         layers = [int(f.stem.split("v")[1]) for f in (REFERENCE / "salamander").glob(f"{name}v*.flac")]
         layer = min(layers, key=lambda n: abs(n - 16 * velocity))
         x, fs = soundfile.read(REFERENCE / "salamander" / f"{name}v{layer}.flac")
-        x = from_onset(x[:, 0], fs)
+        x = x[len(x) - len(from_onset(x.mean(1), fs)):]
         speed = 2 ** ((key - key_of(name)) / 12)
-        out = np.zeros(SECONDS * fs) if out is None else out
+        out = np.zeros((SECONDS * fs, 2)) if out is None else out
         at = int(start * fs)
         t = np.arange(len(out) - at) * speed
         # Level by velocity where the wanted layer was not downloaded.
-        gain = 20 ** (velocity - layer / 16)
-        out[at:] += gain * np.interp(t, np.arange(len(x)), x, right=0)
-    fade = fs // 2
-    out[-fade:] *= np.linspace(1, 0, fade)
-    return fs, out
+        gain = 20 ** (model_velocity(velocity) - VELOCITY[layer])
+        out[at:] += gain * np.stack([np.interp(t, np.arange(len(x)), c, right=0) for c in x.T], 1)
+    return finish(fs, out)
 
 
 def encode(fs, x):
     file = io.BytesIO()
-    wavfile.write(file, fs, np.round(x * 32767).astype(np.int16))
-    return "data:audio/wav;base64," + base64.b64encode(file.getvalue()).decode()
+    soundfile.write(file, x, fs, format="FLAC", subtype="PCM_16")
+    return "data:audio/flac;base64," + base64.b64encode(file.getvalue()).decode()
 
 
 def main():
@@ -111,7 +117,7 @@ PAGE = """<!DOCTYPE html>
 <p>A and B are the two engines, in an order drawn anew for each clip. X repeats one of them.
 First say which one X is, as often as you like. Then say which you prefer. Use headphones.</p>
 <p>The recording is a real piano, the Salamander Grand (Yamaha C5) by Alexander Holm,
-<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, adapted: mono, levelled and cut, and in
+<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, adapted: levelled and cut, and in
 chords and phrases some notes are shifted by a semitone.</p>
 <main></main>
 <p><button id="reveal">Show results</button> <button id="stop">Stop sound</button></p>

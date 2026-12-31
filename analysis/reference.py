@@ -20,6 +20,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 OUT = Path("out/reference")
+# Velocity in the model that goes with a layer of the Salamander Grand, from soundboard.py.
+VELOCITY = {1: 0.0, 4: 0.2, 8: 0.3, 12: 0.4, 16: 0.6}
 HOP = 0.01  # seconds between levels
 
 
@@ -112,7 +114,7 @@ def recording(name, layer=8):
     return measure(x[:, 0], fs, key_of(name))
 
 
-def model(name, velocity=0.5):
+def model(name, velocity=VELOCITY[8]):
     fs, x = render(OUT / f"{name}-{velocity}.wav", "modal", key_of(name), velocity, 20)
     return measure(x, fs, key_of(name))
 

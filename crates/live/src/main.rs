@@ -10,7 +10,7 @@ use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
 use limiter::Limiter;
 use message::{Message, Queue};
-use piano_core::{Engine, FIRST_KEY, FULL_SCALE, LAST_KEY};
+use piano_core::{Engine, Room, FIRST_KEY, FULL_SCALE, LAST_KEY, ROOMS};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
@@ -41,6 +41,9 @@ struct Status {
     asked: AtomicBool,
 }
 
+/// Room at the start, as an index of [`ROOMS`].
+const FIRST_ROOM: usize = 1;
+
 type AnyEngine = Box<dyn Engine + Send>;
 
 struct Player {
@@ -53,6 +56,10 @@ struct Player {
     played: usize,
     pedal: f64,
     volume: f32,
+    rooms: [Room; ROOMS.len()],
+    /// Index of the open room, or their number if all are closed.
+    room: usize,
+    room_gain: f32,
     limiter: Limiter,
 }
 
@@ -88,6 +95,14 @@ impl Player {
             }
             Message::Louder => self.volume *= 10f32.powf(0.1),
             Message::Softer => self.volume /= 10f32.powf(0.1),
+            Message::Room => {
+                self.room = next_room(self.room);
+                for (i, room) in self.rooms.iter_mut().enumerate() {
+                    room.open(i == self.room);
+                }
+            }
+            Message::MoreRoom => self.room_gain *= 10f32.powf(0.1),
+            Message::LessRoom => self.room_gain /= 10f32.powf(0.1),
         }
     }
 
@@ -110,6 +125,11 @@ impl Player {
                 }
             }
         }
+        let dry = sum;
+        for room in &mut self.rooms {
+            let [left, right] = &mut sum;
+            room.process_add([&dry[0], &dry[1]], self.room_gain, [left, right]);
+        }
         let gain = self.volume * OUTPUT_GAIN;
         for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             for (o, channel) in frame.iter_mut().zip(&sum) {
@@ -118,6 +138,10 @@ impl Player {
         }
         self.limiter.process(out)
     }
+}
+
+fn next_room(room: usize) -> usize {
+    (room + 1) % (ROOMS.len() + 1)
 }
 
 fn play(mut player: Player, mut output: Output, queue: &Queue, status: &Status) {
@@ -182,6 +206,8 @@ fn main() -> Result<(), String> {
         Box::new(ModalEngine::new(fs))
     };
     let (send_engine, built) = sync_channel(1);
+    // The test measures the direct sound, in which a room would only disturb.
+    let mut room = if test { ROOMS.len() } else { FIRST_ROOM };
     let player = Player {
         engines: [Some(engine), None],
         built,
@@ -189,6 +215,13 @@ fn main() -> Result<(), String> {
         played: 0,
         pedal: 0.0,
         volume: 10f32.powf(volume as f32 / 20.0),
+        rooms: std::array::from_fn(|i| {
+            let mut r = Room::new(i, fs);
+            r.open(i == room);
+            r
+        }),
+        room,
+        room_gain: 1.0,
         limiter: Limiter::new(),
     };
     let output = Output::open(&device, RATE, 1e-3 * buffer)?;
@@ -207,7 +240,7 @@ fn main() -> Result<(), String> {
         1e3 * period as f64 / f64::from(RATE)
     );
     eprintln!(
-        "Enter switches the engine. Before Enter, + or - changes the volume, s shows how it runs, q quits."
+        "Enter switches the engine. Before Enter, + or - changes the volume, r the room, r+ or r- how much of it is heard, s shows how it runs, q quits."
     );
 
     let queue = Arc::new(Queue::new());
@@ -268,6 +301,13 @@ fn main() -> Result<(), String> {
             }
             "+" => queue.send(Message::Louder),
             "-" => queue.send(Message::Softer),
+            "r" => {
+                room = next_room(room);
+                eprintln!("Room: {}", ROOMS.get(room).unwrap_or(&"none"));
+                queue.send(Message::Room);
+            }
+            "r+" => queue.send(Message::MoreRoom),
+            "r-" => queue.send(Message::LessRoom),
             "s" => status.asked.store(true, Ordering::Relaxed),
             "q" => break,
             other => eprintln!("Unknown command {other}"),

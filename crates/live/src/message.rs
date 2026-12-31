@@ -14,6 +14,11 @@ pub enum Message {
     /// Steps of 2 dB.
     Louder,
     Softer,
+    /// Opens the next room, or none after the last.
+    Room,
+    /// Steps of 2 dB in what the room adds.
+    MoreRoom,
+    LessRoom,
 }
 
 impl Message {
@@ -25,6 +30,9 @@ impl Message {
             Self::Switch => (3, 0, 0),
             Self::Louder => (4, 0, 0),
             Self::Softer => (5, 0, 0),
+            Self::Room => (6, 0, 0),
+            Self::MoreRoom => (7, 0, 0),
+            Self::LessRoom => (8, 0, 0),
         };
         u32::from_be_bytes([0, kind, a, b])
     }
@@ -36,7 +44,10 @@ impl Message {
             [_, 2, value, _] => Self::Pedal(value),
             [_, 3, ..] => Self::Switch,
             [_, 4, ..] => Self::Louder,
-            _ => Self::Softer,
+            [_, 5, ..] => Self::Softer,
+            [_, 6, ..] => Self::Room,
+            [_, 7, ..] => Self::MoreRoom,
+            _ => Self::LessRoom,
         }
     }
 }
@@ -97,11 +108,14 @@ mod tests {
             Message::Switch,
             Message::Louder,
             Message::Softer,
+            Message::Room,
+            Message::MoreRoom,
+            Message::LessRoom,
         ];
         let queue = Queue::new();
         std::thread::scope(|scope| {
-            scope.spawn(|| (0..600).for_each(|i| queue.send(all[i % all.len()])));
-            for i in 0..600 {
+            scope.spawn(|| (0..900).for_each(|i| queue.send(all[i % all.len()])));
+            for i in 0..900 {
                 let message = loop {
                     if let Some(m) = queue.receive() {
                         break m;

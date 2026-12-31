@@ -9,6 +9,7 @@ mod params;
 mod pulse;
 mod random;
 mod resonance;
+mod room;
 mod soundboard;
 mod unison;
 pub use convolver::Convolver;
@@ -20,6 +21,7 @@ pub use noises::Noises;
 pub use params::{NoteParams, FIRST_KEY, LAST_KEY};
 pub use pulse::ForcePulse;
 pub use resonance::Resonance;
+pub use room::{Room, ROOMS};
 pub use soundboard::{Soundboard, Widener};
 pub use unison::{unison_modes, UnisonMode};
 

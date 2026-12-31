@@ -23,6 +23,8 @@ Type and press Enter:
 |---|---|
 | nothing | switch between the engines; the first time, building the other one takes some seconds |
 | `+` or `-` | louder or softer by 2 dB |
+| `r` | next room: chamber at the start, then hall, none and room |
+| `r+` or `r-` | more or less of the room by 2 dB |
 | `s` | show load, latency and the dropouts since the start |
 | `q` | quit |
 

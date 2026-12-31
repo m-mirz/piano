@@ -12,6 +12,7 @@ use limiter::Limiter;
 use message::{Message, Queue};
 use piano_core::{Engine, FIRST_KEY, LAST_KEY};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,13 @@ struct Status {
     asked: AtomicBool,
 }
 
+type AnyEngine = Box<dyn Engine + Send>;
+
 struct Player {
-    engines: [Box<dyn Engine + Send>; 2],
+    /// The second one is missing until the user first asks for it.
+    engines: [Option<AnyEngine>; 2],
+    /// Brings the second engine, before the message to switch to it.
+    built: Receiver<AnyEngine>,
     /// Blocks left for which each engine sounds.
     fade: [u32; 2],
     played: usize,
@@ -51,22 +57,34 @@ struct Player {
 }
 
 impl Player {
+    fn play(&mut self, act: impl FnOnce(&mut dyn Engine)) {
+        if let Some(engine) = &mut self.engines[self.played] {
+            act(&mut **engine);
+        }
+    }
+
     fn handle(&mut self, message: Message) {
         match message {
             Message::On(key, velocity) => {
-                self.engines[self.played].note_on(key, f64::from(velocity) / 127.0);
+                self.play(|e| e.note_on(key, f64::from(velocity) / 127.0));
             }
-            Message::Off(key) => self.engines[self.played].note_off(key),
+            Message::Off(key) => self.play(|e| e.note_off(key)),
             Message::Pedal(value) => {
-                self.pedal = f64::from(value) / 127.0;
-                self.engines[self.played].pedal(self.pedal);
+                let position = f64::from(value) / 127.0;
+                self.pedal = position;
+                self.play(|e| e.pedal(position));
             }
             Message::Switch => {
-                let last = &mut self.engines[self.played];
-                (FIRST_KEY..=LAST_KEY).for_each(|key| last.note_off(key));
-                last.pedal(0.0);
+                if let Ok(engine) = self.built.try_recv() {
+                    self.engines[1] = Some(engine);
+                }
+                self.play(|e| {
+                    (FIRST_KEY..=LAST_KEY).for_each(|key| e.note_off(key));
+                    e.pedal(0.0);
+                });
                 self.played = 1 - self.played;
-                self.engines[self.played].pedal(self.pedal);
+                let position = self.pedal;
+                self.play(|e| e.pedal(position));
             }
             Message::Louder => self.volume *= 10f32.powf(0.1),
             Message::Softer => self.volume /= 10f32.powf(0.1),
@@ -82,6 +100,7 @@ impl Player {
             } else {
                 self.fade[i].saturating_sub(1)
             };
+            let Some(engine) = engine else { continue };
             if self.fade[i] > 0 {
                 let mut part = [[0f32; BLOCK]; 2];
                 let [left, right] = &mut part;
@@ -155,18 +174,17 @@ fn main() -> Result<(), String> {
     let device = args.next().unwrap_or_else(|| "default".into());
 
     let fs = RATE.into();
-    let engines: [Box<dyn Engine + Send>; 2] = if test {
+    let engine: AnyEngine = if test {
         eprintln!("Test: every key plays the same short sweep.");
-        [Box::new(Chirp::new(fs)), Box::new(Chirp::new(fs))]
+        Box::new(Chirp::new(fs))
     } else {
-        eprintln!("Building both engines ...");
-        [
-            Box::new(ModalEngine::new(fs)),
-            Box::new(CommutedEngine::new(fs)),
-        ]
+        eprintln!("Building the modal engine ...");
+        Box::new(ModalEngine::new(fs))
     };
+    let (send_engine, built) = sync_channel(1);
     let player = Player {
-        engines,
+        engines: [Some(engine), None],
+        built,
         fade: [0; 2],
         played: 0,
         pedal: 0.0,
@@ -233,9 +251,21 @@ fn main() -> Result<(), String> {
             }
         }
     });
+    let mut second = false;
     for line in std::io::stdin().lines() {
         match line.map_err(|e| e.to_string())?.trim() {
-            "" => queue.send(Message::Switch),
+            "" if test => eprintln!("There is only one test sound."),
+            "" => {
+                if !second {
+                    second = true;
+                    eprintln!("Building the commuted engine. The modal one plays on ...");
+                    let engine = Box::new(CommutedEngine::new(fs));
+                    send_engine
+                        .send(engine)
+                        .map_err(|_| "the sound has stopped")?;
+                }
+                queue.send(Message::Switch);
+            }
             "+" => queue.send(Message::Louder),
             "-" => queue.send(Message::Softer),
             "s" => status.asked.store(true, Ordering::Relaxed),

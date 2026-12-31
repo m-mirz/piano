@@ -16,12 +16,12 @@ sudo apt install libasound2-dev
 cargo run --release -p live
 ```
 
-It builds both engines first, which takes some seconds, and connects to all MIDI keyboards, also to
-those plugged in later. Type and press Enter:
+It starts with the modal engine and connects to all MIDI keyboards, also to those plugged in later.
+Type and press Enter:
 
 | Input | Effect |
 |---|---|
-| nothing | switch between the engines |
+| nothing | switch between the engines; the first time, building the other one takes some seconds |
 | `+` or `-` | louder or softer by 2 dB |
 | `s` | show load, latency and the dropouts since the start |
 | `q` | quit |

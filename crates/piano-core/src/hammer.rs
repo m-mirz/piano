@@ -56,7 +56,10 @@ impl Hammer {
         let compression = self.position - string;
         let u = if compression > 0.0 {
             self.separated = 0.0;
-            compression.powf(self.params.exponent)
+            // Single precision is several times faster, and exact enough for felt.
+            (compression as f32)
+                .powf(self.params.exponent as f32)
+                .into()
         } else {
             self.separated += dt;
             0.0

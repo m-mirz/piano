@@ -1,0 +1,310 @@
+//! Plays the engines from a MIDI keyboard: `live [volume-dB] [buffer-ms] [sound device]`
+mod alsa;
+mod limiter;
+mod message;
+
+use alsa::{raise_priority, Input, Output};
+use engine_commuted::CommutedEngine;
+use engine_modal::ModalEngine;
+use limiter::Limiter;
+use message::{Message, Queue};
+use piano_core::{Engine, FIRST_KEY, LAST_KEY};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const RATE: u32 = 48_000;
+const BLOCK: usize = 128;
+/// In milliseconds: eight blocks.
+const DEFAULT_BUFFER: f64 = 8e3 * BLOCK as f64 / RATE as f64;
+const NAMES: [&str; 2] = ["modal", "commuted"];
+/// Bridge force in newtons to full scale at 0 dB.
+const OUTPUT_GAIN: f32 = 1.0 / 60.0;
+/// Blocks for which an engine that is no longer played fades: 10 seconds.
+const FADE: u32 = 10 * RATE / BLOCK as u32;
+
+/// What the audio thread reports. Each is reset when it is shown.
+#[derive(Default)]
+struct Status {
+    dropouts: AtomicU32,
+    /// Largest share of a block's time spent on computing it, in per mille.
+    load: AtomicU32,
+    /// Blocks that the limiter turned down.
+    limited: AtomicU32,
+    engine: AtomicU32,
+}
+
+struct Player {
+    engines: [Box<dyn Engine + Send>; 2],
+    /// Blocks left for which each engine sounds.
+    fade: [u32; 2],
+    played: usize,
+    pedal: f64,
+    volume: f32,
+    limiter: Limiter,
+}
+
+impl Player {
+    fn handle(&mut self, message: Message) {
+        match message {
+            Message::On(key, velocity) => {
+                self.engines[self.played].note_on(key, f64::from(velocity) / 127.0);
+            }
+            Message::Off(key) => self.engines[self.played].note_off(key),
+            Message::Pedal(value) => {
+                self.pedal = f64::from(value) / 127.0;
+                self.engines[self.played].pedal(self.pedal);
+            }
+            Message::Switch => {
+                let last = &mut self.engines[self.played];
+                (FIRST_KEY..=LAST_KEY).for_each(|key| last.note_off(key));
+                last.pedal(0.0);
+                self.played = 1 - self.played;
+                self.engines[self.played].pedal(self.pedal);
+            }
+            Message::Louder => self.volume *= 10f32.powf(0.1),
+            Message::Softer => self.volume /= 10f32.powf(0.1),
+        }
+    }
+
+    /// Fills `out` with interleaved samples. Returns true if the limiter turned them down.
+    fn render(&mut self, out: &mut [f32; 2 * BLOCK]) -> bool {
+        let mut sum = [[0f32; BLOCK]; 2];
+        for (i, engine) in self.engines.iter_mut().enumerate() {
+            self.fade[i] = if i == self.played {
+                FADE
+            } else {
+                self.fade[i].saturating_sub(1)
+            };
+            if self.fade[i] > 0 {
+                let mut part = [[0f32; BLOCK]; 2];
+                let [left, right] = &mut part;
+                engine.process(left, right);
+                for (s, p) in sum.as_flattened_mut().iter_mut().zip(part.as_flattened()) {
+                    *s += p;
+                }
+            }
+        }
+        let gain = self.volume * OUTPUT_GAIN;
+        for (i, frame) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            for (o, channel) in frame.iter_mut().zip(&sum) {
+                *o = gain * channel[i];
+            }
+        }
+        self.limiter.process(out)
+    }
+}
+
+fn play(mut player: Player, mut output: Output, queue: &Queue, status: &Status) {
+    if !raise_priority() {
+        eprintln!("The system gives this program no priority: other programs may cause dropouts.");
+    }
+    let mut out = [0f32; 2 * BLOCK];
+    let time = BLOCK as f64 / f64::from(RATE);
+    loop {
+        let start = Instant::now();
+        while let Some(message) = queue.receive() {
+            player.handle(message);
+        }
+        let limited = player.render(&mut out);
+        let load = (1000.0 * start.elapsed().as_secs_f64() / time) as u32;
+        status.load.fetch_max(load, Ordering::Relaxed);
+        status.engine.store(player.played as u32, Ordering::Relaxed);
+        status
+            .limited
+            .fetch_add(u32::from(limited), Ordering::Relaxed);
+        match output.write(&out) {
+            Ok(dropped) => {
+                status
+                    .dropouts
+                    .fetch_add(u32::from(dropped), Ordering::Relaxed);
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+fn main() -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    let mut number = |default: f64| match args.next() {
+        Some(v) => v
+            .parse()
+            .map_err(|_| "usage: live [volume-dB] [buffer-ms] [sound device]"),
+        None => Ok(default),
+    };
+    let volume = number(-16.0)?;
+    // A longer buffer bridges longer interruptions, but keys respond later.
+    let buffer = number(DEFAULT_BUFFER)?.clamp(5.0, 200.0);
+    let device = args.next().unwrap_or_else(|| "default".into());
+
+    eprintln!("Building both engines ...");
+    let player = Player {
+        engines: [
+            Box::new(ModalEngine::new(RATE.into())),
+            Box::new(CommutedEngine::new(RATE.into())),
+        ],
+        fade: [0; 2],
+        played: 0,
+        pedal: 0.0,
+        volume: 10f32.powf(volume as f32 / 20.0),
+        limiter: Limiter::new(),
+    };
+    let output = Output::open(&device, RATE, 1e-3 * buffer)?;
+    let (buffer, period) = output.sizes();
+    let mut input = Input::open()?;
+    let names = input.connect_all();
+    if names.is_empty() {
+        eprintln!("No MIDI keyboard yet. Connect one at any time.");
+    }
+    for name in names {
+        eprintln!("Connected to {name}");
+    }
+    eprintln!(
+        "Buffer {:.1} ms, in periods of {:.1} ms.",
+        1e3 * buffer as f64 / f64::from(RATE),
+        1e3 * period as f64 / f64::from(RATE)
+    );
+    eprintln!(
+        "Enter switches the engine, + and - then Enter change the volume, q then Enter quits."
+    );
+
+    let queue = Arc::new(Queue::new());
+    let status = Arc::new(Status::default());
+    let (q, s) = (queue.clone(), status.clone());
+    std::thread::spawn(move || play(player, output, &q, &s));
+    let q = queue.clone();
+    std::thread::spawn(move || loop {
+        let connected = |name: &str| eprintln!("Connected to {name}");
+        if let Err(e) = input.receive(|m| q.send(m), connected) {
+            eprintln!("{e}");
+            return;
+        }
+    });
+    std::thread::spawn(move || {
+        let mut shown = None;
+        loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let engine = status.engine.load(Ordering::Relaxed);
+            let load = status.load.swap(0, Ordering::Relaxed);
+            let dropouts = status.dropouts.swap(0, Ordering::Relaxed);
+            let limited = status.limited.swap(0, Ordering::Relaxed);
+            if dropouts > 0 || limited > 0 || shown != Some(engine) || load > 700 {
+                shown = Some(engine);
+                eprintln!(
+                    "{}: busiest block took {:.0} % of its time, {dropouts} dropouts, {limited} blocks turned down",
+                    NAMES[engine as usize],
+                    f64::from(load) / 10.0
+                );
+            }
+        }
+    });
+    for line in std::io::stdin().lines() {
+        match line.map_err(|e| e.to_string())?.trim() {
+            "" => queue.send(Message::Switch),
+            "+" => queue.send(Message::Louder),
+            "-" => queue.send(Message::Softer),
+            "q" => break,
+            other => eprintln!("Unknown command {other}"),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use piano_core::{NoteParams, Soundboard};
+
+    const KEY: u8 = 48;
+
+    /// Loudest sample of the next half second.
+    fn peak(engine: &mut dyn Engine) -> f32 {
+        let (mut left, mut right) = ([0.0; BLOCK], [0.0; BLOCK]);
+        let mut peak = 0f32;
+        for _ in 0..RATE as usize / 2 / BLOCK {
+            engine.process(&mut left, &mut right);
+            peak = left.iter().fold(peak, |m, x| m.max(x.abs()));
+        }
+        peak
+    }
+
+    #[test]
+    fn dampers_follow_key_and_pedal() {
+        let fs = f64::from(RATE);
+        let soundboard = Soundboard::synthetic(fs);
+        let (keys, board) = (KEY..=KEY, Some(&soundboard));
+        let engines: [Box<dyn Engine>; 2] = [
+            Box::new(ModalEngine::with_params(
+                fs,
+                keys.clone(),
+                NoteParams::for_key,
+                board,
+            )),
+            Box::new(CommutedEngine::with_params(
+                fs,
+                keys,
+                NoteParams::for_key,
+                board,
+            )),
+        ];
+        for (mut engine, name) in engines.into_iter().zip(NAMES) {
+            engine.note_on(KEY, 0.5);
+            let struck = peak(&mut *engine);
+            let held = peak(&mut *engine);
+            engine.pedal(1.0);
+            engine.note_off(KEY);
+            let pedalled = peak(&mut *engine);
+            engine.pedal(0.0);
+            peak(&mut *engine);
+            let damped = peak(&mut *engine);
+            for _ in 0..8 {
+                peak(&mut *engine);
+            }
+            let silent = peak(&mut *engine);
+            assert!(held > 0.1 * struck, "{name}: {held} after {struck}");
+            assert!(pedalled > 0.3 * held, "{name}: {pedalled} after {held}");
+            assert!(damped < 0.01 * struck, "{name}: {damped} after {struck}");
+            assert!(silent == 0.0, "{name}: {silent} never stops");
+        }
+    }
+
+    #[test]
+    fn dampers_do_not_click() {
+        let fs = f64::from(RATE);
+        for name in NAMES {
+            // Largest step between samples, less what a smooth wave has, over 5 ms.
+            let roughness = |release: bool| {
+                let mut engine: Box<dyn Engine> = if name == "modal" {
+                    Box::new(ModalEngine::with_params(
+                        fs,
+                        KEY..=KEY,
+                        NoteParams::for_key,
+                        None,
+                    ))
+                } else {
+                    Box::new(CommutedEngine::with_params(
+                        fs,
+                        KEY..=KEY,
+                        NoteParams::for_key,
+                        None,
+                    ))
+                };
+                engine.note_on(KEY, 0.5);
+                peak(&mut *engine);
+                if release {
+                    engine.note_off(KEY);
+                }
+                let (mut left, mut right) = ([0.0; 2 * BLOCK], [0.0; 2 * BLOCK]);
+                engine.process(&mut left, &mut right);
+                left.windows(4)
+                    .map(|x| (x[3] - 3.0 * x[2] + 3.0 * x[1] - x[0]).abs())
+                    .fold(0f32, f32::max)
+            };
+            let (held, released) = (roughness(false), roughness(true));
+            assert!(released < 1.2 * held, "{name}: {released} after {held}");
+        }
+    }
+}

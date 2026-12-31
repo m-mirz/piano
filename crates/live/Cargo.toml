@@ -1,0 +1,9 @@
+[package]
+name = "live"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+piano-core.workspace = true
+engine-modal.workspace = true
+engine-commuted.workspace = true

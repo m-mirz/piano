@@ -239,13 +239,24 @@ fn least_squares(mut rows: Vec<Vec<f64>>, count: usize) -> Vec<f64> {
     x.iter().zip(&scales).map(|(x, s)| x / s).collect()
 }
 
+/// Coefficients of all sections, by kind, so that the compiler can use vector instructions.
+#[derive(Default)]
+struct Sections {
+    a1: [f64; POLE_PAIRS],
+    a2: [f64; POLE_PAIRS],
+    b0: [f64; POLE_PAIRS],
+    b1: [f64; POLE_PAIRS],
+}
+
 /// Plays a key's table through its filter.
 pub struct Excitation {
     table: Vec<f32>,
     /// None if the table already holds the fixed pulse at full velocity.
     filter: Option<FilterDesign>,
     weights: [f64; WEIGHTS],
-    state: [(f64, f64); POLE_PAIRS],
+    sections: Sections,
+    s1: [f64; POLE_PAIRS],
+    s2: [f64; POLE_PAIRS],
     /// Next sample to play, and where to stop.
     position: usize,
     end: usize,
@@ -275,10 +286,16 @@ impl Excitation {
             table: table.iter().map(|&x| x as f32).collect(),
             filter,
             weights: [0.0; WEIGHTS],
-            state: [(0.0, 0.0); POLE_PAIRS],
+            sections: Sections::default(),
+            s1: [0.0; POLE_PAIRS],
+            s2: [0.0; POLE_PAIRS],
             position: end,
             end,
         }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.position >= self.end
     }
 
     pub fn strike(&mut self, velocity: f64) {
@@ -288,6 +305,14 @@ impl Excitation {
             Some(f) => f.at(velocity),
             None => [velocity; WEIGHTS],
         };
+        if let Some(f) = &self.filter {
+            for (i, (a1, a2)) in f.poles.iter().enumerate() {
+                self.sections.a1[i] = *a1;
+                self.sections.a2[i] = *a2;
+                self.sections.b0[i] = self.weights[2 * i];
+                self.sections.b1[i] = self.weights[2 * i + 1];
+            }
+        }
     }
 
     pub fn tick(&mut self) -> f64 {
@@ -297,13 +322,15 @@ impl Excitation {
         let x = f64::from(self.table.get(self.position).copied().unwrap_or(0.0));
         self.position += 1;
         let mut out = self.weights[WEIGHTS - 1] * x;
-        if let Some(f) = &self.filter {
-            let sections = self.weights.as_chunks::<2>().0.iter().zip(&f.poles);
-            for ((b, (a1, a2)), s) in sections.zip(&mut self.state) {
-                let y = b[0] * x + s.0;
-                *s = (b[1] * x - a1 * y + s.1, -a2 * y);
-                out += y;
+        if self.filter.is_some() {
+            let mut y = [0.0; POLE_PAIRS];
+            let c = &self.sections;
+            for i in 0..POLE_PAIRS {
+                y[i] = c.b0[i] * x + self.s1[i];
+                self.s1[i] = c.b1[i] * x - c.a1[i] * y[i] + self.s2[i];
+                self.s2[i] = -c.a2[i] * y[i];
             }
+            out += y.iter().sum::<f64>();
         }
         out
     }

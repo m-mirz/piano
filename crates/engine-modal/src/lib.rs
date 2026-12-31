@@ -1,8 +1,8 @@
 //! Modal strings: one exactly discretised damped resonator per partial and string, struck by a felt
 //! hammer.
 use piano_core::{
-    hammer_speed, partial_count, residual_force, Contact, Convolver, Engine, ForcePulse, Hammer,
-    ModeStep, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY,
+    hammer_speed, partial_count, residual_force, Contact, Convolver, Damper, Engine, ForcePulse,
+    Hammer, ModeStep, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 
@@ -12,6 +12,11 @@ enum Excitation {
     Pulse(ForcePulse, usize),
     Hammer(Hammer),
 }
+
+/// Samples between looks at which modes still sound.
+const CHECK: usize = 32;
+/// Bridge force in newtons below which a mode is dropped, far below what can be heard.
+const SILENT: f64 = 1e-5;
 
 pub struct ModalNote {
     params: NoteParams,
@@ -26,7 +31,12 @@ pub struct ModalNote {
     re: Vec<f64>,
     im: Vec<f64>,
     excitation: Excitation,
-    active: bool,
+    damper: Damper,
+    /// What the damper leaves per sample.
+    left: f64,
+    /// Partials of each string, and how many up to the highest that still sounds.
+    partials: usize,
+    live: usize,
 }
 
 impl ModalNote {
@@ -48,42 +58,88 @@ impl ModalNote {
             re: vec![0.0; count],
             im: vec![0.0; count],
             excitation: Excitation::None,
-            active: false,
+            damper: Damper::new(params.key),
+            left: 1.0,
+            partials,
+            live: 0,
         }
     }
 
     pub fn strike(&mut self, velocity: f64) {
-        self.active = true;
+        self.live = self.partials;
         self.excitation = if self.params.fixed_pulse {
             Excitation::Pulse(ForcePulse::new(&self.params, velocity), 0)
         } else {
             Excitation::Hammer(Hammer::new(
                 self.params.hammer,
                 hammer_speed(velocity),
-                self.contact.displacement(&self.im),
+                self.contact.displacement(&self.re, &self.im),
             ))
         };
     }
 
     /// Adds the bridge force, in newtons, to `out`.
     pub fn process_add(&mut self, out: &mut [f32]) {
-        if !self.active {
+        for out in out.chunks_mut(CHECK) {
+            if self.live == 0 {
+                return;
+            }
+            for o in out.iter_mut() {
+                *o += (self.voicing * self.tick()) as f32;
+            }
+            self.settle();
+        }
+    }
+
+    fn damp(&mut self, change: impl FnOnce(&mut Damper)) {
+        change(&mut self.damper);
+        self.left = (-self.damper.rate() / self.fs).exp();
+    }
+
+    /// Drops the highest modes once they are silent.
+    fn settle(&mut self) {
+        if !matches!(self.excitation, Excitation::None) {
             return;
         }
-        for o in out.iter_mut() {
-            *o += (self.voicing * self.tick()) as f32;
+        let mut live = 0;
+        let strings = self.re.chunks_exact(self.partials);
+        for (re, im) in strings.zip(self.im.chunks_exact(self.partials)) {
+            let (re, im) = (&re[..self.live], &im[..self.live]);
+            let sounds = |(re, im): (&f64, &f64)| re * re + im * im > SILENT * SILENT;
+            live = live.max(re.iter().zip(im).rposition(sounds).map_or(0, |i| i + 1));
+        }
+        if live < self.live {
+            for state in [&mut self.re, &mut self.im] {
+                for string in state.chunks_exact_mut(self.partials) {
+                    string[live..self.live].fill(0.0);
+                }
+            }
+            self.live = live;
         }
     }
 
     fn tick(&mut self) -> f64 {
-        let ones = std::iter::repeat(1.0);
+        let left = self.left;
         let (re, im) = (&mut self.re, &mut self.im);
         match &mut self.excitation {
-            Excitation::None => self.step.advance(re, im, 0.0, ones),
+            Excitation::None => {
+                let strings = re.chunks_exact_mut(self.partials);
+                let strings = strings.zip(im.chunks_exact_mut(self.partials));
+                strings
+                    .enumerate()
+                    .map(|(i, (re, im))| {
+                        let first = i * self.partials;
+                        let live = self.live;
+                        self.step
+                            .ring(first, &mut re[..live], &mut im[..live], left)
+                    })
+                    .sum()
+            }
             Excitation::Pulse(pulse, age) => {
                 let force = pulse.at(*age as f64 / self.fs);
                 *age += 1;
-                self.step.advance(re, im, force, ones) + self.direct * force
+                self.step.push(re, im, force);
+                self.step.ring(0, re, im, left) + self.direct * force
             }
             Excitation::Hammer(hammer) => {
                 let (mut force, mut steps) = (0.0, 0.0);
@@ -91,7 +147,11 @@ impl ModalNote {
                     force += f;
                     steps += 1.0;
                 };
-                if !self.contact.tick(hammer, re, im, add) {
+                let step = &self.step;
+                let ring = |re: &mut [f64], im: &mut [f64]| {
+                    step.ring(0, re, im, left);
+                };
+                if !self.contact.tick(hammer, re, im, ring, add) {
                     self.excitation = Excitation::None;
                 }
                 self.im.iter().sum::<f64>() + self.direct * force / steps
@@ -145,7 +205,21 @@ impl Engine for ModalEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
         let index = key.checked_sub(self.first_key).map(usize::from);
         if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+            note.damp(|d| d.key(true));
             note.strike(velocity);
+        }
+    }
+
+    fn note_off(&mut self, key: u8) {
+        let index = key.checked_sub(self.first_key).map(usize::from);
+        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+            note.damp(|d| d.key(false));
+        }
+    }
+
+    fn pedal(&mut self, position: f64) {
+        for note in &mut self.notes {
+            note.damp(|d| d.pedal(position));
         }
     }
 

@@ -17,8 +17,8 @@ struct Kind {
 
 // All levels are from the Salamander Grand, like the gain of the soundboard. By ear, its keys were
 // too loud and its pedal could hardly be heard.
-const STRIKE_BY_EAR: f64 = -10.0;
-const RELEASE_BY_EAR: f64 = -5.0;
+const STRIKE_BY_EAR: f64 = -15.0;
+const RELEASE_BY_EAR: f64 = -10.0;
 const PEDAL_BY_EAR: f64 = 10.0;
 
 /// Key and hammer at a hammer speed of 1 m/s. Measured below the pitch of notes from D#5 to C8, and

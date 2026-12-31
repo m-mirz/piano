@@ -5,10 +5,14 @@ use crate::params::interp_log;
 pub struct HammerParams {
     /// Share of the hammer's mass that one string carries, in kg.
     pub mass: f64,
-    /// Felt law `F = stiffness * (u + relaxation * du/dt)` with `u = x^exponent`, `x` the
-    /// compression in metres and `F` in newtons. Felt does not pull, so `F` is never negative.
+    /// Felt law `F = stiffness * (u + relaxation * du/dt)` with
+    /// `u = x^exponent * (1 + (x / hardening)^3)`, `x` the compression in metres and `F` in
+    /// newtons. Felt does not pull, so `F` is never negative.
     pub stiffness: f64,
     pub exponent: f64,
+    /// Compression in metres from which the felt gets hard much faster. Without it, hard strikes
+    /// would lack the highest partials.
+    pub hardening: f64,
     /// Makes the felt push harder while it is compressed than while it recovers, in seconds.
     pub relaxation: f64,
 }
@@ -17,12 +21,12 @@ pub struct HammerParams {
 pub fn hammer_speed(velocity: f64) -> f64 {
     // Fitted to layers 1, 4, 8, 12 and 16 of the Salamander Grand by analysis/tone.py.
     const SPEEDS: [(f64, f64); 6] = [
-        (0.0, 0.33),
-        (0.0625, 0.37),
-        (0.25, 1.0),
-        (0.5, 1.67),
-        (0.75, 2.61),
-        (1.0, 4.62),
+        (0.0, 0.41),
+        (0.0625, 0.46),
+        (0.25, 1.02),
+        (0.5, 1.53),
+        (0.75, 2.21),
+        (1.0, 3.83),
     ];
     interp_log(velocity.clamp(0.0, 1.0), &SPEEDS)
 }
@@ -33,7 +37,7 @@ pub struct Hammer {
     params: HammerParams,
     position: f64,
     speed: f64,
-    /// `x^exponent` at the last step.
+    /// `u` at the last step.
     last: f64,
     /// Time since the felt last touched the string, in seconds.
     separated: f64,
@@ -57,9 +61,10 @@ impl Hammer {
         let u = if compression > 0.0 {
             self.separated = 0.0;
             // Single precision is several times faster, and exact enough for felt.
-            (compression as f32)
+            let power: f64 = (compression as f32)
                 .powf(self.params.exponent as f32)
-                .into()
+                .into();
+            power * (1.0 + (compression / self.params.hardening).powi(3))
         } else {
             self.separated += dt;
             0.0

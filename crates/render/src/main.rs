@@ -107,7 +107,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// Reads lines of key and velocity, or of key, speed in m/s and the whole hammer's stiffness,
-/// exponent, relaxation and mass. Prints the contact time in ms and the level of the force in dB
+/// exponent, hardening, relaxation and mass. Prints the contact time in ms and the level of the force in dB
 /// at each of the first 60 partials.
 fn strikes() -> Result<(), Box<dyn std::error::Error>> {
     let fs = f64::from(FS);
@@ -124,11 +124,12 @@ fn strikes() -> Result<(), Box<dyn std::error::Error>> {
         let mut p = NoteParams::for_key(key);
         match values[2..] {
             [] => speed = hammer_speed(speed),
-            [stiffness, exponent, relaxation, mass] => {
+            [stiffness, exponent, hardening, relaxation, mass] => {
                 let share = 1.0 / f64::from(p.strings);
                 p.hammer = HammerParams {
                     stiffness: share * stiffness,
                     exponent,
+                    hardening,
                     relaxation,
                     mass: share * mass,
                 };

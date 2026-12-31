@@ -188,20 +188,26 @@ impl NoteParams {
 /// (J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after Stulov 2003), whose
 /// fit turns negative for the top three keys; they get none.
 fn hammer(key: u8) -> HammerParams {
-    const RELAXATION: f64 = 0.33;
     let n = f64::from(key - FIRST_KEY + 1);
     let share = 1.0 / f64::from(string_count(key));
-    // Force in N at half a millimetre of compression.
+    let along = |ends: [f64; 3]| {
+        let [a, b, c] = ends;
+        interp_log(f64::from(key), &[(21.0, a), (64.0, b), (108.0, c)])
+    };
+    // Force in N at a fifth of a millimetre of compression, were it not for the hardening.
     let force = interp_log(
         f64::from(key),
-        &[(21.0, 7.5), (50.0, 19.1), (80.0, 114.4), (108.0, 1175.9)],
+        &[(21.0, 0.334), (50.0, 1.08), (80.0, 3.8), (108.0, 165.0)],
     );
-    let exponent = interp(f64::from(key), &[(21.0, 2.93), (108.0, 1.46)]);
+    let exponent = interp(f64::from(key), &[(21.0, 1.81), (64.0, 2.26), (108.0, 1.23)]);
     HammerParams {
         mass: share * 1e-3 * (11.074 - 0.074 * n + 1e-4 * n * n),
-        stiffness: share * force * 5e-4f64.powf(-exponent),
+        stiffness: share * force * 2e-4f64.powf(-exponent),
         exponent,
-        relaxation: RELAXATION * 1e-6 * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
+        hardening: along([0.495e-3, 0.277e-3, 0.0602e-3]),
+        relaxation: along([0.254, 0.234, 0.409])
+            * 1e-6
+            * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
     }
 }
 

@@ -4,14 +4,18 @@ The level of a partial is the hammer's force at its frequency, what the string m
 gain of the soundboard, the room and the microphones, plus a constant per note that is kept small.
 Harder strikes are brighter, not only louder, which tells the hammer from the soundboard. Single
 partials may be far off, as the soundboard's modes are not known, but the level of a note may not. Fitted are
-the felt's stiffness at four keys, its exponent at both ends of the keyboard, its relaxation and the hammer's speed for each layer
-of the recordings. Hammer masses are the published ones.
+the felt's stiffness at four keys, its exponent, relaxation and the compression from which it gets hard
+at three, and the hammer's speed for each layer of the recordings. Hammer masses are the published ones.
+
+How much a partial grows from one layer to another depends neither on the soundboard nor on the
+microphones. So it counts on its own too, or errors of the gain would hide those of the hammer.
 
 Run from the repository root, after fetch_reference.py: .venv/bin/python analysis/tone.py
 """
 import os
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+import itertools
 import subprocess
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
@@ -31,10 +35,13 @@ SOFT = 5  # dB from which on a deviation counts less
 KEYS = [21, 50, 80, 108]
 # Plausible hammer speeds by layer in m/s, which the fit is drawn to.
 SPEEDS = np.array([0.5, 0.9, 1.6, 2.8, 5.0])
-# Force in N of the whole hammer at half a millimetre of compression, exponent at the lowest and
-# highest key, share of the published relaxation, speeds.
-START = np.concatenate([np.log([6, 16, 86, 1000]), [2.5, 2.5, np.log(0.3)], np.log(SPEEDS)])
-STEP = 5e-4
+# Force in N of the whole hammer at STEP, were it not for the hardening, at KEYS. Exponent, share of the
+# published relaxation and hardening in m at ENDS. Speeds.
+ENDS = [21, 64, 108]
+STEP = 2e-4
+START = np.concatenate([np.log([0.46, 1.2, 6.6, 77]), np.full(3, 2.8), np.log(np.full(3, 0.3)),
+                        np.log([6e-4, 4e-4, 2e-4]), np.log(SPEEDS)])
+WIDTH = np.concatenate([np.full(4, 1.5), np.full(3, 0.5), np.ones(6), np.full(5, 0.3)])
 # Longest contact from C5 up, in periods.
 LONGEST = 1.35
 
@@ -106,13 +113,29 @@ class Fit:
         # What the string makes of the force does not depend on the hammer.
         now = strikes([(k, 0.5) for k in self.keys])
         self.string = [d["model"] - f[1:][d["n"]] for d, f in zip(data, now)]
+        # Partials of the same note in layer 8 and in another: indices of the recordings, number of
+        # the partial, growth.
+        medium = LAYERS.index(8)
+        pairs = []
+        for i, d in enumerate(data):
+            for j, e in enumerate(data):
+                if d["key"] == e["key"] and e["layer"] == medium != d["layer"]:
+                    level = dict(zip(e["n"], e["level"]))
+                    pairs += [(i, j, n, x - level[n]) for n, x in zip(d["n"], d["level"]) if n in level]
+        i, j, n, growth = zip(*pairs)
+        self.pairs = np.array(i), np.array(j), np.array(n), np.array(growth)
 
     def hammers(self, t):
         force = np.exp(np.interp(self.keys, KEYS, t[:4]))
-        speed = np.exp(t[7:])[self.layers]
-        exponent = np.interp(self.keys, [21, 108], t[4:6])
-        return strikes(np.stack([self.keys, speed, force * STEP**-exponent, exponent,
-                                 self.relaxation * np.exp(t[6]), self.mass], 1))
+        exponent, relaxation, hardening = (np.interp(self.keys, ENDS, t[i:i + 3]) for i in (4, 7, 10))
+        speed = np.exp(t[13:])[self.layers]
+        return strikes(np.stack([self.keys, speed, force * STEP**-exponent, exponent, np.exp(hardening),
+                                 self.relaxation * np.exp(relaxation), self.mass], 1))
+
+    def growth(self, force):
+        """How much more the partials grow between layers in the model than in the recordings."""
+        i, j, n, growth = self.pairs
+        return force[i, 1 + n] - force[j, 1 + n] - growth
 
     def gain(self, t, force=None):
         """Gain at the knots, constants per note, and deviations, sparing outliers."""
@@ -144,9 +167,11 @@ class Fit:
         # softer. The recordings get louder with every layer.
         periods = 1e-3 * force[:, 0] * 440 * 2 ** ((self.keys - 69) / 12)
         long = np.where(self.keys >= 72, np.maximum(periods - LONGEST, 0) / 0.05, 0)
-        spared = np.sign(r) * SOFT * np.sqrt(2 * (np.sqrt(1 + (r / SOFT) ** 2) - 1))
-        away = (t - START) / np.concatenate([np.full(4, 1.5), [0.5, 0.5, 1.0], np.full(5, 0.3)])
-        return np.concatenate([spared / 6, self.loudness(r) / 2, notes / 3, long, away])
+        def spare(r):
+            return np.sign(r) * SOFT * np.sqrt(2 * (np.sqrt(1 + (r / SOFT) ** 2) - 1))
+
+        away = (t - START) / WIDTH
+        return np.concatenate([spare(r) / 6, spare(np.clip(self.growth(force), -60, 60)) / 4, self.loudness(r) / 2, notes / 3, long, away])
 
 
 def main():
@@ -157,19 +182,30 @@ def main():
     jobs = [(n, layer, table) for n in SAMPLED for layer in (LAYERS if n in LAYERED else [8])]
     with ProcessPoolExecutor(6) as pool:
         fit = Fit([d for d in pool.map(measure, jobs) if len(d["f"])])
-    found = min(
-        (least_squares(fit.deviations, START + d, diff_step=0.03, x_scale=np.r_[np.ones(7), np.full(5, 0.5)], max_nfev=40)
-         for d in (0, np.r_[1, 1, 1, 0.7, 0.2, 0.2, 0, np.full(5, -0.3)], np.r_[-0.7, -0.7, -0.5, -0.7, -0.2, -0.4, 0, np.full(5, 0.3)])),
-        key=lambda q: q.cost)
+    ends = [np.zeros(len(START)) for _ in range(3)]
+    ends[1][:4] = 0.7
+    ends[2][:4] = -0.7
+    scale = np.where(np.arange(len(START)) < 13, 1, 0.5)
+    found = min((least_squares(fit.deviations, START + d, diff_step=0.03, x_scale=scale, max_nfev=50) for d in ends),
+                key=lambda q: q.cost)
     t = found.x
     gain, notes, r = fit.gain(t)
-    print("Force at half a millimetre in N:", ", ".join(f"({k}, {v:.1f})" for k, v in zip(KEYS, np.exp(t[:4]))))
-    print(f"Exponent {t[4]:.2f} to {t[5]:.2f}, {np.exp(t[6]):.2f} of the published relaxation")
-    print("Speed in m/s by layer:", ", ".join(f"{n}: {v:.2f}" for n, v in zip(LAYERS, np.exp(t[7:]))))
+    print(f"Force at {1e3 * STEP:g} mm in N:", ", ".join(f"({k}, {v:.3g})" for k, v in zip(KEYS, np.exp(t[:4]))))
+    for name, values in (("Exponent", t[4:7]), ("Share of the published relaxation", np.exp(t[7:10])),
+                         ("Hardening in mm", 1e3 * np.exp(t[10:13]))):
+        print(f"{name}:", ", ".join(f"({k}, {v:.3g})" for k, v in zip(ENDS, values)))
+    print("Speed in m/s by layer:", ", ".join(f"{n}: {v:.2f}" for n, v in zip(LAYERS, np.exp(t[13:]))))
     print(f"Deviation of partials: {np.sqrt(np.mean(r**2)):.1f} dB rms, {np.median(np.abs(r)):.1f} dB median")
     loud = fit.loudness(r)
     print("Deviation of loudness in dB rms by layer:", ", ".join(
         f"{n}: {np.sqrt(np.mean(loud[fit.layers == i] ** 2)):.1f}" for i, n in enumerate(LAYERS)))
+    grown = fit.growth(fit.hammers(t))
+    i, _, n, _ = fit.pairs
+    f = np.array([fit.data[a]["f"][fit.data[a]["n"] == b][0] for a, b in zip(i, n)])
+    hard = fit.layers[i] == len(LAYERS) - 1
+    print("Growth from layer 8 to 16, model less recording, median dB by kHz:", ", ".join(
+        f"{lo / 1000:g}-{hi / 1000:g}: {np.median(grown[hard & (f >= lo) & (f < hi)]):+.1f}"
+        for lo, hi in itertools.pairwise((0, 1000, 2000, 3500, 5000, 7000, 12000))))
     print("Gain in dB by Hz:", ", ".join(f"({f:.0f}, {g - gain.max():.1f})" for f, g in zip(KNOTS, gain)))
     print("Constant per note in dB:", ", ".join(f"{n} {c:+.0f}" for n, c in zip(SAMPLED, notes)))
     print("Contact in ms at layer 8:", ", ".join(

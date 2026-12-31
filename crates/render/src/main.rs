@@ -49,8 +49,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         p
     };
     let mut engine: Box<dyn Engine> = match name.as_str() {
-        "modal" => Box::new(ModalEngine::with_params(FS.into(), params)),
-        "commuted" => Box::new(CommutedEngine::with_params(FS.into(), params)),
+        "modal" => Box::new(ModalEngine::with_params(FS.into(), key..=key, params)),
+        "commuted" => Box::new(CommutedEngine::with_params(FS.into(), key..=key, params)),
         _ => return Err(format!("unknown engine {name}").into()),
     };
     let (mut l, mut r) = ([0f32; BLOCK], [0f32; BLOCK]);

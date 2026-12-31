@@ -1,73 +1,9 @@
 //! Modal string: one exactly discretised damped resonator per partial, struck by a felt hammer.
-use piano_core::{hammer_speed, Engine, ForcePulse, Hammer, NoteParams, FIRST_KEY, LAST_KEY};
-use std::f64::consts::PI;
-
-/// Partials above this fraction of the sample rate are left out.
-const MAX_FREQ: f64 = 0.45;
-/// The hammer is dropped after this many seconds without contact, or one period if shorter.
-const RELEASE: f64 = 5e-3;
-
-/// Steps per sample while the hammer is near the string. High notes need more, as the felt is
-/// stiffer; they have few partials to step.
-fn contact_steps(key: u8) -> usize {
-    match key {
-        ..=52 => 4,
-        53..=78 => 8,
-        79.. => 32,
-    }
-}
-
-/// One step in time of every partial.
-struct Step {
-    // Rotation (cos, sin, already scaled by decay) and input gain per partial.
-    cos: Vec<f64>,
-    sin: Vec<f64>,
-    gain: Vec<f64>,
-}
-
-impl Step {
-    fn new(p: &NoteParams, count: usize, dt: f64) -> Self {
-        let mut s = Self {
-            cos: Vec::with_capacity(count),
-            sin: Vec::with_capacity(count),
-            gain: Vec::with_capacity(count),
-        };
-        for n in 1..=count {
-            let n = n as f64;
-            let f = p.partial(n);
-            let r = (-p.decay(f) * dt).exp();
-            let w = 2.0 * PI * f * dt;
-            s.cos.push(r * w.cos());
-            s.sin.push(r * w.sin());
-            // Bridge force response to a unit force impulse at the strike point:
-            // 4 f0 sin(n pi x) / sqrt(1 + B n^2). String mass cancels out.
-            let stretch = (1.0 + p.b * n * n).sqrt();
-            s.gain
-                .push(4.0 * p.f0 / stretch * (n * PI * p.strike).sin() * dt);
-        }
-        s
-    }
-
-    /// Applies `force`, advances, and returns the partials' sum weighted by `weight`.
-    fn advance(
-        &self,
-        re: &mut [f64],
-        im: &mut [f64],
-        force: f64,
-        weight: impl Iterator<Item = f64>,
-    ) -> f64 {
-        let mut sum = 0.0;
-        let coeffs = self.cos.iter().zip(&self.sin).zip(&self.gain);
-        for (((re, im), ((c, s), g)), weight) in re.iter_mut().zip(im).zip(coeffs).zip(weight) {
-            let r = *re + g * force;
-            let i = *im;
-            *re = r * c - i * s;
-            *im = r * s + i * c;
-            sum += *im * weight;
-        }
-        sum
-    }
-}
+use piano_core::{
+    hammer_speed, partial_count, Contact, Engine, ForcePulse, Hammer, ModeStep, NoteParams,
+    FIRST_KEY, LAST_KEY,
+};
+use std::ops::RangeInclusive;
 
 enum Excitation {
     None,
@@ -79,11 +15,8 @@ enum Excitation {
 pub struct ModalString {
     params: NoteParams,
     fs: f64,
-    contact_steps: usize,
-    sample: Step,
-    contact: Step,
-    /// Displacement at the strike point per unit of each partial's bridge force.
-    compliance: Vec<f64>,
+    step: ModeStep,
+    contact: Contact,
     // The imaginary part is the partial's force on the bridge, in newtons.
     re: Vec<f64>,
     im: Vec<f64>,
@@ -93,20 +26,16 @@ pub struct ModalString {
 
 impl ModalString {
     pub fn new(params: NoteParams, fs: f64) -> Self {
-        Self::with_contact_steps(params, fs, contact_steps(params.key))
+        Self::with_contact(params, fs, Contact::new(&params, fs))
     }
 
-    fn with_contact_steps(params: NoteParams, fs: f64, contact_steps: usize) -> Self {
-        let count = params.partial_number(MAX_FREQ * fs).floor() as usize;
+    fn with_contact(params: NoteParams, fs: f64, contact: Contact) -> Self {
+        let count = partial_count(&params, fs);
         Self {
             params,
             fs,
-            contact_steps,
-            sample: Step::new(&params, count, 1.0 / fs),
-            contact: Step::new(&params, count, 1.0 / (fs * contact_steps as f64)),
-            compliance: (1..=count)
-                .map(|n| (n as f64 * PI * params.strike).sin() * displacement(&params, n))
-                .collect(),
+            step: ModeStep::new(&params, count, 1.0 / fs),
+            contact,
             re: vec![0.0; count],
             im: vec![0.0; count],
             excitation: Excitation::None,
@@ -122,22 +51,13 @@ impl ModalString {
             Excitation::Hammer(Hammer::new(
                 self.params.hammer,
                 hammer_speed(velocity),
-                self.displacement(),
+                self.contact.displacement(&self.im),
             ))
         };
     }
 
     pub fn partials(&self) -> usize {
         self.re.len()
-    }
-
-    /// Displacement at the strike point, in metres.
-    fn displacement(&self) -> f64 {
-        self.im
-            .iter()
-            .zip(&self.compliance)
-            .map(|(i, c)| i * c)
-            .sum()
     }
 
     /// Adds the bridge force, in newtons, to `out`.
@@ -154,21 +74,14 @@ impl ModalString {
         let ones = std::iter::repeat(1.0);
         let (re, im) = (&mut self.re, &mut self.im);
         match &mut self.excitation {
-            Excitation::None => self.sample.advance(re, im, 0.0, ones),
+            Excitation::None => self.step.advance(re, im, 0.0, ones),
             Excitation::Pulse(pulse, age) => {
                 let force = pulse.at(*age as f64 / self.fs);
                 *age += 1;
-                self.sample.advance(re, im, force, ones)
+                self.step.advance(re, im, force, ones)
             }
             Excitation::Hammer(hammer) => {
-                let dt = 1.0 / (self.fs * self.contact_steps as f64);
-                let weights = || self.compliance.iter().copied();
-                let mut string: f64 = im.iter().zip(weights()).map(|(i, c)| i * c).sum();
-                for _ in 0..self.contact_steps {
-                    let force = hammer.step(string, dt);
-                    string = self.contact.advance(re, im, force, weights());
-                }
-                if hammer.separated() > RELEASE.min(1.0 / self.params.f0) {
+                if !self.contact.tick(hammer, re, im, |_| ()) {
                     self.excitation = Excitation::None;
                 }
                 self.im.iter().sum()
@@ -177,34 +90,35 @@ impl ModalString {
     }
 }
 
-/// Peak displacement of partial `n` along the string per newton of its bridge force.
-fn displacement(p: &NoteParams, n: usize) -> f64 {
-    1.0 / (4.0 * PI * n as f64 * p.f0 * p.f0 * p.string_mass)
-}
-
 pub struct ModalEngine {
+    first_key: u8,
     strings: Vec<ModalString>,
 }
 
 impl ModalEngine {
     pub fn new(fs: f64) -> Self {
-        Self::with_params(fs, NoteParams::for_key)
+        Self::with_params(fs, FIRST_KEY..=LAST_KEY, NoteParams::for_key)
     }
 
-    /// Uses `params` in place of the standard table, e.g. for tests.
-    pub fn with_params(fs: f64, params: impl Fn(u8) -> NoteParams) -> Self {
+    /// Builds only the strings of `keys`, with `params` in place of the standard table.
+    pub fn with_params(
+        fs: f64,
+        keys: RangeInclusive<u8>,
+        params: impl Fn(u8) -> NoteParams,
+    ) -> Self {
+        let first_key = *keys.start();
         Self {
-            strings: (FIRST_KEY..=LAST_KEY)
-                .map(|k| ModalString::new(params(k), fs))
-                .collect(),
+            first_key,
+            strings: keys.map(|k| ModalString::new(params(k), fs)).collect(),
         }
     }
 }
 
 impl Engine for ModalEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
-        if (FIRST_KEY..=LAST_KEY).contains(&key) {
-            self.strings[usize::from(key - FIRST_KEY)].strike(velocity);
+        let index = key.checked_sub(self.first_key).map(usize::from);
+        if let Some(string) = index.and_then(|i| self.strings.get_mut(i)) {
+            string.strike(velocity);
         }
     }
 
@@ -220,6 +134,8 @@ impl Engine for ModalEngine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use piano_core::mode_displacement;
+    use std::f64::consts::PI;
 
     const FS: f64 = 48_000.0;
 
@@ -233,9 +149,13 @@ mod tests {
         amplitudes: Vec<f64>,
     }
 
-    fn strike(key: u8, velocity: f64, steps: usize) -> Strike {
+    fn strike(key: u8, velocity: f64) -> Strike {
         let p = NoteParams::for_key(key);
-        let mut s = ModalString::with_contact_steps(p, FS, steps);
+        strike_with(p, velocity, Contact::new(&p, FS))
+    }
+
+    fn strike_with(p: NoteParams, velocity: f64, contact: Contact) -> Strike {
+        let mut s = ModalString::with_contact(p, FS, contact);
         s.strike(velocity);
         let start = 0.5 * p.hammer.mass * hammer_speed(velocity).powi(2);
         let (mut hammer, mut time) = (0.0, 0.0);
@@ -243,14 +163,14 @@ mod tests {
             hammer = h.energy();
             s.tick();
             time += 1.0 / FS;
-            assert!(time < 0.1, "key {key}: hammer never left");
+            assert!(time < 0.1, "key {}: hammer never left", p.key);
         }
         let (mut string, mut power, mut moment) = (0.0, 0.0, 0.0);
         let mut amplitudes = Vec::new();
         for (i, (re, im)) in s.re.iter().zip(&s.im).enumerate() {
             let f = p.partial((i + 1) as f64);
             let square = re * re + im * im;
-            let speed = 2.0 * PI * f * displacement(&p, i + 1);
+            let speed = 2.0 * PI * f * mode_displacement(&p, i + 1);
             string += 0.25 * p.string_mass * speed * speed * square;
             power += square;
             moment += f * square;
@@ -268,7 +188,7 @@ mod tests {
         for key in FIRST_KEY..=LAST_KEY {
             let mut last = 0.0;
             for velocity in [0.0, 0.2, 0.5, 0.8, 1.0] {
-                let s = strike(key, velocity, contact_steps(key));
+                let s = strike(key, velocity);
                 assert!(
                     s.energy > 0.0 && s.energy < 1.001,
                     "key {key} at {velocity}: energy {}",
@@ -290,9 +210,10 @@ mod tests {
     #[test]
     fn contact_steps_are_fine_enough() {
         for key in FIRST_KEY..=LAST_KEY {
+            let p = NoteParams::for_key(key);
             for velocity in [0.0, 0.2, 0.5, 0.8, 1.0] {
-                let coarse = strike(key, velocity, contact_steps(key)).amplitudes;
-                let fine = strike(key, velocity, 512).amplitudes;
+                let coarse = strike(key, velocity).amplitudes;
+                let fine = strike_with(p, velocity, Contact::with_steps(&p, FS, 512)).amplitudes;
                 let norm: f64 = fine.iter().map(|a| a * a).sum();
                 let error: f64 = coarse.iter().zip(&fine).map(|(a, b)| (a - b).powi(2)).sum();
                 let error = (error / norm).sqrt();
@@ -304,8 +225,7 @@ mod tests {
     #[test]
     fn test_notes_brighten_from_soft_to_hard() {
         for key in [21, 36, 60, 81, 96] {
-            let [soft, medium, hard] =
-                [0.2, 0.5, 1.0].map(|v| strike(key, v, contact_steps(key)).centroid);
+            let [soft, medium, hard] = [0.2, 0.5, 1.0].map(|v| strike(key, v).centroid);
             assert!(
                 soft < medium && medium < hard,
                 "key {key}: {soft} {medium} {hard}"
@@ -318,7 +238,7 @@ mod tests {
         for key in FIRST_KEY..=LAST_KEY {
             let mut last = 0.0;
             for i in 0..=20 {
-                let amplitudes = strike(key, f64::from(i) / 20.0, contact_steps(key)).amplitudes;
+                let amplitudes = strike(key, f64::from(i) / 20.0).amplitudes;
                 let power: f64 = amplitudes.iter().map(|a| a * a).sum();
                 assert!(power > last, "key {key}, step {i}: {power} after {last}");
                 last = power;

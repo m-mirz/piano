@@ -1,11 +1,16 @@
 //! Waveguide string: one delay loop with dispersion, tuning and loss filters.
 //!
-//! In M1 the excitation is the bare hammer pulse. From M3 it will also contain
-//! the soundboard response, which is what makes the synthesis "commuted".
+//! The strike is computed beforehand and played into the loop at the bridge. From M3 it
+//! will also contain the soundboard response, which is what makes the synthesis "commuted".
 pub mod design;
+mod excitation;
+mod fft;
 
 use design::LoopDesign;
-use piano_core::{Engine, ForcePulse, NoteParams, FIRST_KEY, LAST_KEY};
+use excitation::Excitation;
+use piano_core::{Engine, NoteParams, FIRST_KEY, LAST_KEY};
+use std::ops::RangeInclusive;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Allpass section in transposed direct form II.
 struct Allpass {
@@ -25,8 +30,6 @@ impl Allpass {
 }
 
 pub struct WaveguideString {
-    params: NoteParams,
-    fs: f64,
     design: LoopDesign,
     /// Circular buffer; `pos` is both the oldest sample and the next write slot.
     line: Vec<f64>,
@@ -35,8 +38,7 @@ pub struct WaveguideString {
     allpasses: Vec<Allpass>,
     /// Recent inputs of the loss filter, newest first.
     loss_history: Vec<f64>,
-    pulse: ForcePulse,
-    age: usize,
+    excitation: Excitation,
     active: bool,
 }
 
@@ -54,38 +56,20 @@ impl WaveguideString {
             })
             .collect();
         Self {
-            params,
-            fs,
             line: vec![0.0; design.delay],
             pos: 0,
             tuning_state: 0.0,
             allpasses,
             loss_history: vec![0.0; 2 * design.loss.len() - 1],
-            pulse: ForcePulse::new(&params, 0.0),
-            age: 0,
+            excitation: Excitation::new(&params, fs),
             active: false,
             design,
         }
     }
 
-    /// Travel time from the hammer to the bridge, in seconds.
-    fn strike_delay(&self) -> f64 {
-        self.params.strike / (2.0 * self.params.f0)
-    }
-
     pub fn strike(&mut self, velocity: f64) {
-        self.pulse = ForcePulse::new(&self.params, velocity);
-        self.age = 0;
+        self.excitation.strike(velocity);
         self.active = true;
-        // The wave that leaves away from the bridge enters the loop early, as if it
-        // had left the bridge `strike_delay` before the strike. Write that head start
-        // into samples that are already in the line.
-        let n = self.line.len();
-        let lead = self.strike_delay();
-        for back in 1..=n {
-            let force = self.pulse.at(lead - back as f64 / self.fs);
-            self.line[(self.pos + n - back) % n] -= force;
-        }
     }
 
     pub fn design(&self) -> &LoopDesign {
@@ -114,13 +98,9 @@ impl WaveguideString {
         if !self.active {
             return;
         }
-        let lead = self.strike_delay();
         for o in out.iter_mut() {
-            let t = self.age as f64 / self.fs;
-            self.age += 1;
-            let returning = self.loop_filters(self.line[self.pos]);
-            let y = returning + self.pulse.at(t - lead);
-            self.line[self.pos] = y - self.pulse.at(t + lead);
+            let y = self.loop_filters(self.line[self.pos]) + self.excitation.tick();
+            self.line[self.pos] = y;
             self.pos = (self.pos + 1) % self.line.len();
             *o += y as f32;
         }
@@ -128,28 +108,52 @@ impl WaveguideString {
 }
 
 pub struct CommutedEngine {
+    first_key: u8,
     strings: Vec<WaveguideString>,
 }
 
 impl CommutedEngine {
     pub fn new(fs: f64) -> Self {
-        Self::with_params(fs, NoteParams::for_key)
+        Self::with_params(fs, FIRST_KEY..=LAST_KEY, NoteParams::for_key)
     }
 
-    /// Uses `params` in place of the standard table, e.g. for tests.
-    pub fn with_params(fs: f64, params: impl Fn(u8) -> NoteParams) -> Self {
+    /// Builds only the strings of `keys`, with `params` in place of the standard table.
+    pub fn with_params(
+        fs: f64,
+        keys: RangeInclusive<u8>,
+        params: impl Fn(u8) -> NoteParams,
+    ) -> Self {
+        let first_key = *keys.start();
+        let params: Vec<NoteParams> = keys.map(params).collect();
+        // Designing a string takes up to seconds in the bass, so every core takes the next key.
+        let next = AtomicUsize::new(0);
+        let work = || {
+            let take = || params.get(next.fetch_add(1, Ordering::Relaxed));
+            std::iter::from_fn(take)
+                .map(|&p| (p.key, WaveguideString::new(p, fs)))
+                .collect::<Vec<_>>()
+        };
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(params.len()));
+        let mut strings: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
+            handles
+                .into_iter()
+                .flat_map(|h| h.join().expect("string design panicked"))
+                .collect()
+        });
+        strings.sort_by_key(|(key, _)| *key);
         Self {
-            strings: (FIRST_KEY..=LAST_KEY)
-                .map(|k| WaveguideString::new(params(k), fs))
-                .collect(),
+            first_key,
+            strings: strings.into_iter().map(|(_, s)| s).collect(),
         }
     }
 }
 
 impl Engine for CommutedEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
-        if (FIRST_KEY..=LAST_KEY).contains(&key) {
-            self.strings[usize::from(key - FIRST_KEY)].strike(velocity);
+        let index = key.checked_sub(self.first_key).map(usize::from);
+        if let Some(string) = index.and_then(|i| self.strings.get_mut(i)) {
+            string.strike(velocity);
         }
     }
 

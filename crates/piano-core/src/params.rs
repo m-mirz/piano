@@ -1,8 +1,8 @@
 //! Physical parameters per note.
 //!
 //! Tuning, inharmonicity and decay are smooth curves through 30 notes of a Yamaha C5, the Salamander
-//! Grand by Alexander Holm, measured by analysis/reference.py. The hammers are a published fit to
-//! another grand. The rest are plausible values that follow published piano data.
+//! Grand by Alexander Holm, measured by analysis/reference.py, and the hammers' felt is fitted to them
+//! by analysis/tone.py. The rest are plausible values that follow published piano data.
 
 use crate::random::Random;
 use crate::HammerParams;
@@ -180,21 +180,28 @@ impl NoteParams {
     }
 }
 
-/// Stulov's fit to measured hammers of a grand piano, shared among the strings of the note.
+/// Hammers of a grand piano, shared among the strings of the note.
 ///
-/// Mass, stiffness and exponent: Kartofelev and Stulov, Acoustics High Tatras 2009, eq. 9.
-/// Relaxation: J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after
-/// Stulov 2003. That fit turns negative for the top three keys, which get none.
+/// Masses are Stulov's (Kartofelev and Stulov, Acoustics High Tatras 2009, eq. 9). The felt is fitted
+/// to the Salamander Grand by analysis/tone.py. The recordings determine how long the hammer stays on
+/// the string better than stiffness and exponent each. The relaxation is a share of the published one
+/// (J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after Stulov 2003), whose
+/// fit turns negative for the top three keys; they get none.
 fn hammer(key: u8) -> HammerParams {
+    const RELAXATION: f64 = 0.33;
     let n = f64::from(key - FIRST_KEY + 1);
     let share = 1.0 / f64::from(string_count(key));
-    let exponent = 3.7 + 0.015 * n;
+    // Force in N at half a millimetre of compression.
+    let force = interp_log(
+        f64::from(key),
+        &[(21.0, 7.5), (50.0, 19.1), (80.0, 114.4), (108.0, 1175.9)],
+    );
+    let exponent = interp(f64::from(key), &[(21.0, 2.93), (108.0, 1.46)]);
     HammerParams {
         mass: share * 1e-3 * (11.074 - 0.074 * n + 1e-4 * n * n),
-        // Published in N/mm^p.
-        stiffness: share * 183.0 * (0.045 * n).exp() * 1000f64.powf(exponent),
+        stiffness: share * force * 5e-4f64.powf(-exponent),
         exponent,
-        relaxation: 1e-6 * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
+        relaxation: RELAXATION * 1e-6 * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
     }
 }
 
@@ -233,7 +240,7 @@ fn interp(x: f64, pts: &[(f64, f64)]) -> f64 {
 }
 
 /// Piecewise interpolation, linear in x and logarithmic in y.
-fn interp_log(x: f64, pts: &[(f64, f64)]) -> f64 {
+pub(crate) fn interp_log(x: f64, pts: &[(f64, f64)]) -> f64 {
     let i = pts[1..pts.len() - 1].iter().take_while(|p| p.0 < x).count();
     let ((x0, y0), (x1, y1)) = (pts[i], pts[i + 1]);
     y0 * (y1 / y0).powf((x - x0) / (x1 - x0))

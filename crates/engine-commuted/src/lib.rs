@@ -101,7 +101,7 @@ pub struct WaveguideNote {
 }
 
 impl WaveguideNote {
-    pub fn new(params: NoteParams, fs: f64, soundboard: Option<&[f64]>) -> Self {
+    pub fn new(params: NoteParams, fs: f64, soundboard: Option<&Soundboard>) -> Self {
         let design = LoopDesign::new(&params, fs);
         let count = usize::from(params.strings);
         let tuned = |ratio: f64| {
@@ -190,11 +190,10 @@ impl CommutedEngine {
         let params: Vec<NoteParams> = keys.map(params).collect();
         // Designing a note takes up to seconds in the bass, so every core takes the next key.
         let next = AtomicUsize::new(0);
-        let middle = soundboard.map(|s| s.middle.as_slice());
         let work = || {
             let take = || params.get(next.fetch_add(1, Ordering::Relaxed));
             std::iter::from_fn(take)
-                .map(|&p| (p.key, WaveguideNote::new(p, fs, middle)))
+                .map(|&p| (p.key, WaveguideNote::new(p, fs, soundboard)))
                 .collect::<Vec<_>>()
         };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(params.len()));

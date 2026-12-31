@@ -1,3 +1,5 @@
+use crate::params::interp_log;
+
 /// Felt hammer, as it acts on one string of the note.
 #[derive(Clone, Copy, Debug)]
 pub struct HammerParams {
@@ -13,8 +15,16 @@ pub struct HammerParams {
 
 /// Hammer speed at the string in m/s for a `velocity` of 0..=1.
 pub fn hammer_speed(velocity: f64) -> f64 {
-    // Equal steps in velocity are equal steps in level, from 0.3 to 6 m/s.
-    0.3 * 20f64.powf(velocity.clamp(0.0, 1.0))
+    // Fitted to layers 1, 4, 8, 12 and 16 of the Salamander Grand by analysis/tone.py.
+    const SPEEDS: [(f64, f64); 6] = [
+        (0.0, 0.33),
+        (0.0625, 0.37),
+        (0.25, 1.0),
+        (0.5, 1.67),
+        (0.75, 2.61),
+        (1.0, 4.62),
+    ];
+    interp_log(velocity.clamp(0.0, 1.0), &SPEEDS)
 }
 
 /// A hammer in flight or in contact. Positions are measured like the string's displacement.

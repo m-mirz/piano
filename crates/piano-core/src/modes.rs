@@ -1,3 +1,4 @@
+use crate::Complex;
 use crate::{unison_modes, Hammer, NoteParams};
 use std::f64::consts::PI;
 
@@ -184,6 +185,19 @@ impl Strike {
             force,
             steps: contact.steps,
         }
+    }
+
+    /// Spectrum of the force per sample at `w` rad/sample.
+    pub fn magnitude(&self, w: f64) -> f64 {
+        let turn = Complex::polar(1.0, -w / self.steps as f64);
+        let mut z = Complex { re: 1.0, im: 0.0 };
+        let mut sum = Complex::default();
+        for &f in &self.force {
+            sum.re += f * z.re;
+            sum.im += f * z.im;
+            z = z * turn;
+        }
+        sum.abs() / self.steps as f64
     }
 }
 

@@ -15,12 +15,12 @@ import soundfile
 from fetch_reference import OUT as REFERENCE
 from fetch_reference import SAMPLED
 from notes import ENGINES, build, render_stereo
-from reference import VELOCITY, from_onset, key_of
+from reference import from_onset, key_of
 
 OUT = Path("out/listen")
 SECONDS = 6
 # Name, then (key, velocity, start in seconds) of each note. Notes ring on, as with the pedal down.
-# Velocity is a fraction of the recording's 16 layers; the engines get the one that sounds alike.
+# Velocity is a fraction of the recording's 16 layers, to which the engines' velocity is fitted.
 CLIPS = [
     ("A0, medium", [(21, 0.5, 0)]),
     ("C2, medium", [(36, 0.5, 0)]),
@@ -35,10 +35,6 @@ CLIPS = [
 ]
 
 
-def model_velocity(velocity):
-    return float(np.interp(16 * velocity, list(VELOCITY), list(VELOCITY.values())))
-
-
 def finish(fs, x):
     fade = fs // 2
     x[-fade:] *= np.linspace(1, 0, fade)[:, None]
@@ -49,7 +45,7 @@ def clip(notes, engine):
     out = None
     with tempfile.TemporaryDirectory() as folder:
         for i, (key, velocity, start) in enumerate(notes):
-            fs, x = render_stereo(f"{folder}/{i}.wav", engine, key, model_velocity(velocity), SECONDS)
+            fs, x = render_stereo(f"{folder}/{i}.wav", engine, key, velocity, SECONDS)
             out = np.zeros((SECONDS * fs, 2)) if out is None else out
             at = int(start * fs)
             out[at:] += x[: len(out) - at]
@@ -71,7 +67,7 @@ def recorded(notes):
         at = int(start * fs)
         t = np.arange(len(out) - at) * speed
         # Level by velocity where the wanted layer was not downloaded.
-        gain = 20 ** (model_velocity(velocity) - VELOCITY[layer])
+        gain = 10 ** (velocity - layer / 16)
         out[at:] += gain * np.stack([np.interp(t, np.arange(len(x)), c, right=0) for c in x.T], 1)
     return finish(fs, out)
 

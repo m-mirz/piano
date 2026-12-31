@@ -4,7 +4,7 @@
 //! and how the soundboard answers. The filter has fixed poles, so that only its numerators depend on velocity:
 //! they are a linear fit, and any mix of them is stable (after Bank, 2007).
 use piano_core::{
-    convolve, fft, hammer_speed, inverse_real, Complex, ForcePulse, NoteParams, Strike,
+    convolve, fft, hammer_speed, inverse_real, Complex, ForcePulse, NoteParams, Soundboard, Strike,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -114,12 +114,12 @@ impl FilterDesign {
         let mut rows = Vec::with_capacity(2 * points.len() + WEIGHTS);
         let targets: Vec<Complex> = points
             .iter()
-            .map(|&(w, _)| Complex::polar(magnitude(strike, w), phase.at(w)))
+            .map(|&(w, _)| Complex::polar(strike.magnitude(w), phase.at(w)))
             .collect();
         let peak = targets.iter().fold(0f64, |m, t| m.max(t.abs()));
         for (&(w, weight), t) in points.iter().zip(&targets) {
-            // Errors count relative to the level, down to 80 dB below the peak.
-            let weight = weight / (t.abs() + 1e-4 * peak);
+            // Errors count relative to the level, down to 40 dB below the peak.
+            let weight = weight / (t.abs() + 1e-2 * peak);
             let basis = self.basis(w);
             let row = |part: fn(&Complex) -> f64| -> Vec<f64> {
                 basis.iter().chain([t]).map(|c| weight * part(c)).collect()
@@ -145,7 +145,7 @@ fn fit_points(p: &NoteParams, fs: f64) -> Vec<(f64, f64)> {
     let ratio = (p.f0 / 30.0).ln();
     points.extend((0..12).map(|i| {
         let f = 30.0 * (ratio * f64::from(i) / 12.0).exp();
-        (TAU * f / fs, 0.5)
+        (TAU * f / fs, 2.0)
     }));
     if points.len() < 52 {
         let low = p.f0 / 2.0;
@@ -155,19 +155,6 @@ fn fit_points(p: &NoteParams, fs: f64) -> Vec<(f64, f64)> {
         }));
     }
     points
-}
-
-/// Spectrum of the force per sample at `w` rad/sample.
-fn magnitude(strike: &Strike, w: f64) -> f64 {
-    let turn = Complex::polar(1.0, -w / strike.steps as f64);
-    let mut z = Complex { re: 1.0, im: 0.0 };
-    let mut sum = Complex::default();
-    for &f in &strike.force {
-        sum.re += f * z.re;
-        sum.im += f * z.im;
-        z = z * turn;
-    }
-    sum.abs() / strike.steps as f64
 }
 
 /// Phase of the filter with a strike's magnitude and the least possible delay.
@@ -265,10 +252,12 @@ pub struct Excitation {
 }
 
 impl Excitation {
-    pub fn new(p: &NoteParams, fs: f64, soundboard: Option<&[f64]>) -> Self {
+    pub fn new(p: &NoteParams, fs: f64, soundboard: Option<&Soundboard>) -> Self {
         let mut table = strike_table(p, fs);
         if let Some(response) = soundboard {
-            table = convolve(&table, response);
+            let voicing = response.voicing(p);
+            table = convolve(&table, &response.middle);
+            table.iter_mut().for_each(|x| *x *= voicing);
         }
         let filter = if p.fixed_pulse {
             table = convolve(&table, &fixed_pulse(p, fs));
@@ -364,7 +353,7 @@ mod tests {
                             .fold(Complex::default(), |s, (b, &x)| {
                                 s + *b * Complex { re: x, im: 0.0 }
                             });
-                        (sum.abs(), magnitude(&strike, w))
+                        (sum.abs(), strike.magnitude(w))
                     })
                     .collect();
                 // Partials 40 dB below the strongest are in a null of the pulse.
@@ -391,7 +380,7 @@ mod tests {
                     .fold(Complex::default(), |s, (b, &x)| {
                         s + *b * Complex::new(x, 0.0)
                     });
-                let blow = 20.0 * (sum.abs() / magnitude(&strike, w)).log10().abs();
+                let blow = 20.0 * (sum.abs() / strike.magnitude(w)).log10().abs();
                 if median > 3.0 || first > 1.0 || (p.f0 > 200.0 && blow > 1.5) {
                     bad.push((key, velocity, first, median, blow));
                 }

@@ -1,5 +1,5 @@
 use crate::random::Random;
-use crate::{fft, Complex, Convolver};
+use crate::{fft, hammer_speed, Complex, Convolver, NoteParams, Strike};
 use std::f64::consts::{PI, TAU};
 
 /// Length of the synthetic response in seconds.
@@ -10,29 +10,29 @@ const LOSS: f64 = 0.02;
 const BAND: f64 = 1.19;
 
 /// Gain in dB by frequency in Hz, from force on the bridge to sound. Estimated by
-/// analysis/soundboard.py from the Salamander Grand, a Yamaha C5 recorded by Alexander Holm, so it
+/// analysis/tone.py from the Salamander Grand, a Yamaha C5 recorded by Alexander Holm, so it
 /// includes that room and those microphones.
 const GAIN: [(f64, f64); 20] = [
-    (27.0, -22.2),
-    (37.0, -21.0),
-    (51.0, -17.8),
-    (71.0, -9.9),
-    (97.0, -2.1),
+    (27.0, -22.8),
+    (37.0, -20.5),
+    (51.0, -16.7),
+    (71.0, -8.1),
+    (97.0, -0.4),
     (134.0, 0.0),
-    (185.0, -1.8),
-    (255.0, -4.9),
-    (352.0, -6.1),
-    (485.0, -5.8),
-    (668.0, -4.2),
-    (921.0, -4.1),
-    (1270.0, -3.2),
-    (1750.0, -2.6),
-    (2412.0, -3.5),
-    (3325.0, -2.4),
-    (4583.0, -6.0),
-    (6316.0, -12.7),
-    (8706.0, -19.9),
-    (12000.0, -30.6),
+    (185.0, -2.2),
+    (255.0, -6.0),
+    (352.0, -7.9),
+    (485.0, -7.1),
+    (668.0, -6.0),
+    (921.0, -6.1),
+    (1270.0, -4.7),
+    (1750.0, -4.6),
+    (2412.0, -6.8),
+    (3325.0, -9.8),
+    (4583.0, -15.4),
+    (6316.0, -22.6),
+    (8706.0, -31.3),
+    (12000.0, -44.2),
 ];
 
 /// Power of what differs between the channels, relative to what they share. In the recordings the
@@ -45,18 +45,56 @@ const SIDE_POWER: f64 = 0.5;
 pub struct Soundboard {
     pub middle: Vec<f64>,
     pub side: Vec<f64>,
+    fs: f64,
+    /// Gain of both channels together, relative to [`gain`].
+    level: f64,
+    /// Of `middle` and of `side`.
+    power: [Spectrum; 2],
 }
 
 impl Soundboard {
     /// A soundboard with random modes that has the measured gain.
     pub fn synthetic(fs: f64) -> Self {
         let mut middle = modes(fs);
-        let gain = 1.0 / (mean_gain(&middle, fs) * (1.0 + SIDE_POWER).sqrt());
-        middle.iter_mut().for_each(|x| *x *= gain);
+        let scale = 1.0 / (mean_gain(&middle, fs) * (1.0 + SIDE_POWER).sqrt());
+        middle.iter_mut().for_each(|x| *x *= scale);
+        let side = side(fs);
         Self {
+            power: [spectrum(&middle, fs), spectrum(&side, fs)],
             middle,
-            side: side(fs),
+            side,
+            fs,
+            // `modes` has the gain of [`gain`] itself.
+            level: scale * (1.0 + SIDE_POWER).sqrt(),
         }
+    }
+
+    /// Gain for a note that makes it as loud as it would be if the soundboard had the measured gain
+    /// at each partial. A mode that happens to lie on a partial makes the note stand out otherwise;
+    /// technicians voice such notes to be even.
+    pub fn voicing(&self, p: &NoteParams) -> f64 {
+        const PARTIALS: u32 = 20;
+        const LARGEST: f64 = 2.5;
+        let strike = Strike::new(p, self.fs, hammer_speed(0.5));
+        let [middle, side] = &self.power;
+        let (mut wanted, mut actual) = (0.0, 0.0);
+        for n in (1..=PARTIALS).map(f64::from) {
+            let f = p.partial(n);
+            if f > 0.4 * self.fs {
+                break;
+            }
+            let force = strike.magnitude(TAU * f / self.fs) * p.shape_at_hammer(n);
+            // A partial that decays is spread over some frequencies.
+            let spread = 0.004 * f;
+            let both = (-4..=4)
+                .map(|i| f + spread * f64::from(i) / 4.0)
+                .map(|f| middle.at(f) * (1.0 + side.at(f)))
+                .sum::<f64>()
+                / 9.0;
+            wanted += (force * gain(f)).powi(2);
+            actual += force * force * both;
+        }
+        (self.level * (wanted / actual).sqrt()).clamp(1.0 / LARGEST, LARGEST)
     }
 }
 
@@ -171,6 +209,10 @@ struct Spectrum {
 }
 
 impl Spectrum {
+    fn at(&self, f: f64) -> f64 {
+        self.values[self.bin(f)]
+    }
+
     fn bin(&self, f: f64) -> usize {
         ((f / self.width) as usize).min(self.values.len() - 1)
     }

@@ -18,13 +18,16 @@ from notes import NOTES
 OUT = Path("data/reference")
 SALAMANDER = "https://raw.githubusercontent.com/sfzinstruments/SalamanderGrandPiano/3382bf9496bba2486f5ab0de55a264d1dfc38404/Samples/"
 IOWA = "https://theremin.music.uiowa.edu/sound files/MIS/Piano_Other/piano/"
-# Sampled in minor thirds from A0 to C8, at 16 velocities.
+# Sampled in minor thirds from A0 to C8, at 16 velocities. All notes are fetched at layer 8, and
+# those of LAYERED at all of LAYERS.
 SAMPLED = [f"{name}{octave}" for octave in range(9) for name in ("C", "D#", "F#", "A")][3:33]
+LAYERS = [1, 4, 8, 12, 16]
+LAYERED = [*NOTES, "F#1", "F#2", "D#3", "A3", "A4", "D#5", "C6", "F#6", "F#7", "C8"]
 
 
 def files():
     for name in SAMPLED:
-        for layer in (1, 4, 8, 12, 16) if name in NOTES else (8,):
+        for layer in LAYERS if name in LAYERED else (8,):
             yield SALAMANDER, f"{name}v{layer}.flac", OUT / "salamander"
     for name in NOTES:
         for level in ("pp", "mf", "ff"):

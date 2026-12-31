@@ -1,10 +1,11 @@
 //! What goes into the string loop: a fixed table, coloured by a filter that depends on velocity.
 //!
-//! The table holds everything about a key that does not depend on velocity, and the soundboard
-//! will join it in M3. The filter has fixed poles, so that only its numerators depend on velocity:
+//! The table holds everything about a key that does not depend on velocity: where the hammer strikes
+//! and how the soundboard answers. The filter has fixed poles, so that only its numerators depend on velocity:
 //! they are a linear fit, and any mix of them is stable (after Bank, 2007).
-use crate::fft::{fft, inverse_real, Complex};
-use piano_core::{hammer_speed, ForcePulse, NoteParams, Strike};
+use piano_core::{
+    convolve, fft, hammer_speed, inverse_real, Complex, ForcePulse, NoteParams, Strike,
+};
 use std::f64::consts::{PI, TAU};
 
 const POLE_PAIRS: usize = 16;
@@ -18,7 +19,7 @@ const LEAD_IN: usize = 16;
 /// Response at the bridge that makes the loop's partials start as the modal string's do
 /// when a unit impulse strikes at the hammer's position.
 ///
-/// The impulse sends one wave straight to the bridge and one the long way round, each
+/// The impulse sends one wave straight to the bridge and one to the other end first, each
 /// dispersed over its way. A partial of a stiff string takes up `1 + 2 B n^2` times less of
 /// the force than one of a loop with the same tuning.
 fn strike_table(p: &NoteParams, fs: f64) -> Vec<f64> {
@@ -34,8 +35,8 @@ fn strike_table(p: &NoteParams, fs: f64) -> Vec<f64> {
             let gain = fade / (1.0 + 2.0 * p.b * n * n);
             let loss = (-p.decay(f) / p.partial_spacing(n)).exp();
             let lead_in = Complex::polar(gain, -TAU * x * LEAD_IN as f64);
-            let direct = Complex::polar(1.0, -PI * n * p.strike);
-            let round = Complex::polar(loss, -PI * n * (2.0 - p.strike));
+            let direct = Complex::polar(1.0, -PI * n * (1.0 - p.strike));
+            let round = Complex::polar(loss, -PI * n * (1.0 + p.strike));
             lead_in * (direct - round)
         })
         .collect();
@@ -58,7 +59,10 @@ impl FilterDesign {
     fn new(p: &NoteParams, fs: f64) -> Self {
         // Hammer pulses have evenly spaced nulls at high frequencies and are smooth at low ones,
         // so the poles are spaced between evenly and logarithmically.
-        let (low, high) = ((p.f0 / 2.0).max(40.0).powf(0.75), 8000f64.powf(0.75));
+        let (low, high) = (
+            (p.f0 / 2.0).clamp(40.0, 150.0).powf(0.75),
+            8000f64.powf(0.75),
+        );
         let angle = |i: f64| {
             let at = low + (high - low) * i / (POLE_PAIRS - 1) as f64;
             TAU * at.max(0.25 * low).powf(1.0 / 0.75) / fs
@@ -127,8 +131,8 @@ impl FilterDesign {
     }
 }
 
-/// Frequencies in rad/sample to fit at, with weights: the partials, and points between where these
-/// are sparse, to keep the filter smooth.
+/// Frequencies in rad/sample to fit at, with weights: the partials, points below them, and points
+/// between them where they are sparse, to keep the filter smooth.
 fn fit_points(p: &NoteParams, fs: f64) -> Vec<(f64, f64)> {
     const MAX_HZ: f64 = 12_000.0;
     let mut points: Vec<(f64, f64)> = (1..)
@@ -137,7 +141,13 @@ fn fit_points(p: &NoteParams, fs: f64) -> Vec<(f64, f64)> {
         // The lowest partials carry most of the level.
         .map(|f| (TAU * f / fs, 1.0 + 4.0 * p.f0 / f))
         .collect();
-    if points.len() < 40 {
+    // What the soundboard makes of the blow itself lies below the first partial, too.
+    let ratio = (p.f0 / 30.0).ln();
+    points.extend((0..12).map(|i| {
+        let f = 30.0 * (ratio * f64::from(i) / 12.0).exp();
+        (TAU * f / fs, 0.5)
+    }));
+    if points.len() < 52 {
         let low = p.f0 / 2.0;
         points.extend((0..40).map(|i| {
             let f = low + (MAX_HZ - low) * f64::from(i) / 39.0;
@@ -244,7 +254,7 @@ fn least_squares(mut rows: Vec<Vec<f64>>, count: usize) -> Vec<f64> {
 
 /// Plays a key's table through its filter.
 pub struct Excitation {
-    table: Vec<f64>,
+    table: Vec<f32>,
     /// None if the table already holds the fixed pulse at full velocity.
     filter: Option<FilterDesign>,
     weights: [f64; WEIGHTS],
@@ -255,8 +265,11 @@ pub struct Excitation {
 }
 
 impl Excitation {
-    pub fn new(p: &NoteParams, fs: f64) -> Self {
+    pub fn new(p: &NoteParams, fs: f64, soundboard: Option<&[f64]>) -> Self {
         let mut table = strike_table(p, fs);
+        if let Some(response) = soundboard {
+            table = convolve(&table, response);
+        }
         let filter = if p.fixed_pulse {
             table = convolve(&table, &fixed_pulse(p, fs));
             None
@@ -270,7 +283,7 @@ impl Excitation {
         });
         let end = table.len() + tail;
         Self {
-            table,
+            table: table.iter().map(|&x| x as f32).collect(),
             filter,
             weights: [0.0; WEIGHTS],
             state: [(0.0, 0.0); POLE_PAIRS],
@@ -292,7 +305,7 @@ impl Excitation {
         if self.position >= self.end {
             return 0.0;
         }
-        let x = self.table.get(self.position).copied().unwrap_or(0.0);
+        let x = f64::from(self.table.get(self.position).copied().unwrap_or(0.0));
         self.position += 1;
         let mut out = self.weights[WEIGHTS - 1] * x;
         if let Some(f) = &self.filter {
@@ -322,32 +335,12 @@ fn fixed_pulse(p: &NoteParams, fs: f64) -> Vec<f64> {
     (0..=count).map(|i| pulse.at(i as f64 / fs)).collect()
 }
 
-fn convolve(a: &[f64], b: &[f64]) -> Vec<f64> {
-    let mut out = vec![0.0; a.len() + b.len() - 1];
-    for (i, a) in a.iter().enumerate() {
-        for (o, b) in out[i..].iter_mut().zip(b) {
-            *o += a * b;
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use piano_core::{FIRST_KEY, LAST_KEY};
 
     const FS: f64 = 48_000.0;
-
-    #[test]
-    fn transform_inverts() {
-        let x: Vec<f64> = (0..16).map(|i| f64::from(i * i % 7)).collect();
-        let mut c: Vec<Complex> = x.iter().map(|&re| Complex { re, im: 0.0 }).collect();
-        fft(&mut c);
-        for (a, b) in x.iter().zip(inverse_real(&c[..=8])) {
-            assert!((a - b).abs() < 1e-12);
-        }
-    }
 
     /// Level of the filter against the hammer's pulse, also at velocities halfway between fits.
     #[test]
@@ -389,8 +382,18 @@ mod tests {
                     "key {key:3} at {velocity:.2}: first {first:.2} median {median:.2} max {:.2} dB",
                     errors[errors.len() - 1]
                 );
-                if median > 3.0 || first > 1.0 {
-                    bad.push((key, velocity, first, median));
+                // The blow itself, which the soundboard makes heard below the first partial.
+                let w = TAU * 100.0 / FS;
+                let parts = design.basis(w);
+                let sum = parts
+                    .iter()
+                    .zip(&weights)
+                    .fold(Complex::default(), |s, (b, &x)| {
+                        s + *b * Complex::new(x, 0.0)
+                    });
+                let blow = 20.0 * (sum.abs() / magnitude(&strike, w)).log10().abs();
+                if median > 3.0 || first > 1.0 || (p.f0 > 200.0 && blow > 1.5) {
+                    bad.push((key, velocity, first, median, blow));
                 }
             }
         }

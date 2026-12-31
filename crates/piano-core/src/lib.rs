@@ -1,12 +1,20 @@
 //! Everything the two piano engines share.
+mod convolver;
+mod fft;
 mod hammer;
 mod modes;
 mod params;
 mod pulse;
+mod soundboard;
+mod unison;
+pub use convolver::Convolver;
+pub use fft::{convolve, fft, inverse_real, Complex, Fft};
 pub use hammer::{hammer_speed, Hammer, HammerParams};
-pub use modes::{mode_displacement, partial_count, Contact, ModeStep, Strike};
+pub use modes::{mode_displacement, partial_count, residual_force, Contact, ModeStep, Strike};
 pub use params::{NoteParams, FIRST_KEY, LAST_KEY};
 pub use pulse::ForcePulse;
+pub use soundboard::synthetic_soundboard;
+pub use unison::{unison_modes, UnisonMode};
 
 pub trait Engine {
     /// `key` is a MIDI note number, `velocity` is 0..=1.

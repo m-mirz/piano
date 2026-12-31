@@ -1,14 +1,13 @@
-//! Waveguide string: one delay loop with dispersion, tuning and loss filters.
+//! Waveguide strings: one delay loop each, with dispersion, tuning and loss filters.
 //!
-//! The strike is computed beforehand and played into the loop at the bridge. From M3 it
-//! will also contain the soundboard response, which is what makes the synthesis "commuted".
+//! The strike and the soundboard's response to it are computed beforehand and played into the loops
+//! at the bridge. Moving the soundboard before the strings is what makes the synthesis "commuted".
 pub mod design;
 mod excitation;
-mod fft;
 
 use design::LoopDesign;
 use excitation::Excitation;
-use piano_core::{Engine, NoteParams, FIRST_KEY, LAST_KEY};
+use piano_core::{synthetic_soundboard, Engine, NoteParams, FIRST_KEY, LAST_KEY};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -29,7 +28,7 @@ impl Allpass {
     }
 }
 
-pub struct WaveguideString {
+struct StringLoop {
     design: LoopDesign,
     /// Circular buffer; `pos` is both the oldest sample and the next write slot.
     line: Vec<f64>,
@@ -38,13 +37,10 @@ pub struct WaveguideString {
     allpasses: Vec<Allpass>,
     /// Recent inputs of the loss filter, newest first.
     loss_history: Vec<f64>,
-    excitation: Excitation,
-    active: bool,
 }
 
-impl WaveguideString {
-    pub fn new(params: NoteParams, fs: f64) -> Self {
-        let design = LoopDesign::new(&params, fs);
+impl StringLoop {
+    fn new(design: LoopDesign) -> Self {
         let allpasses = design
             .sections
             .iter()
@@ -61,22 +57,13 @@ impl WaveguideString {
             tuning_state: 0.0,
             allpasses,
             loss_history: vec![0.0; 2 * design.loss.len() - 1],
-            excitation: Excitation::new(&params, fs),
-            active: false,
             design,
         }
     }
 
-    pub fn strike(&mut self, velocity: f64) {
-        self.excitation.strike(velocity);
-        self.active = true;
-    }
-
-    pub fn design(&self) -> &LoopDesign {
-        &self.design
-    }
-
-    fn loop_filters(&mut self, x: f64) -> f64 {
+    /// The wave that comes back to the bridge next.
+    fn returning(&mut self) -> f64 {
+        let x = self.line[self.pos];
         let c = self.design.tuning_pole;
         let mut v = self.tuning_state - c * x;
         self.tuning_state = x + c * v;
@@ -93,58 +80,123 @@ impl WaveguideString {
         self.design.loss[0] * h[mid] + side
     }
 
+    /// Sends a wave from the bridge into the string.
+    fn send(&mut self, wave: f64) {
+        self.line[self.pos] = wave;
+        self.pos = (self.pos + 1) % self.line.len();
+    }
+}
+
+/// The strings of a note, one loop each, joined at the bridge.
+pub struct WaveguideNote {
+    loops: Vec<StringLoop>,
+    /// Waves coming back to the bridge in this sample.
+    waves: Vec<f64>,
+    /// Share of the sum of all waves that the bridge takes from each.
+    coupling: f64,
+    excitation: Excitation,
+    active: bool,
+}
+
+impl WaveguideNote {
+    pub fn new(params: NoteParams, fs: f64, soundboard: Option<&[f64]>) -> Self {
+        let design = LoopDesign::new(&params, fs);
+        let count = usize::from(params.strings);
+        let loops: Vec<StringLoop> = (0..count)
+            .map(|i| {
+                let mut p = params;
+                p.f0 *= params.detune_ratio(i);
+                StringLoop::new(if count == 1 {
+                    design.clone()
+                } else {
+                    design.retuned(&p, fs)
+                })
+            })
+            .collect();
+        // Waves that move together lose `count` shares each time they meet the bridge.
+        let count = count as f64;
+        let coupling = (1.0 - (-count * params.bridge_loss / params.f0).exp()) / count;
+        Self {
+            waves: vec![0.0; loops.len()],
+            loops,
+            coupling,
+            excitation: Excitation::new(&params, fs, soundboard),
+            active: false,
+        }
+    }
+
+    pub fn strike(&mut self, velocity: f64) {
+        self.excitation.strike(velocity);
+        self.active = true;
+    }
+
     /// Adds the bridge force, in newtons, to `out`.
     pub fn process_add(&mut self, out: &mut [f32]) {
         if !self.active {
             return;
         }
         for o in out.iter_mut() {
-            let y = self.loop_filters(self.line[self.pos]) + self.excitation.tick();
-            self.line[self.pos] = y;
-            self.pos = (self.pos + 1) % self.line.len();
-            *o += y as f32;
+            let mut sum = 0.0;
+            for (wave, string) in self.waves.iter_mut().zip(&mut self.loops) {
+                *wave = string.returning();
+                sum += *wave;
+            }
+            let shared = self.excitation.tick() - self.coupling * sum;
+            for (wave, string) in self.waves.iter().zip(&mut self.loops) {
+                string.send(wave + shared);
+                sum += shared;
+            }
+            *o += sum as f32;
         }
     }
 }
 
 pub struct CommutedEngine {
     first_key: u8,
-    strings: Vec<WaveguideString>,
+    notes: Vec<WaveguideNote>,
 }
 
 impl CommutedEngine {
     pub fn new(fs: f64) -> Self {
-        Self::with_params(fs, FIRST_KEY..=LAST_KEY, NoteParams::for_key)
+        let soundboard = synthetic_soundboard(fs);
+        Self::with_params(
+            fs,
+            FIRST_KEY..=LAST_KEY,
+            NoteParams::for_key,
+            Some(&soundboard),
+        )
     }
 
-    /// Builds only the strings of `keys`, with `params` in place of the standard table.
+    /// Builds only the notes of `keys`, with `params` in place of the standard table.
+    /// Without a soundboard, the output is the force on the bridge in newtons.
     pub fn with_params(
         fs: f64,
         keys: RangeInclusive<u8>,
         params: impl Fn(u8) -> NoteParams,
+        soundboard: Option<&[f64]>,
     ) -> Self {
         let first_key = *keys.start();
         let params: Vec<NoteParams> = keys.map(params).collect();
-        // Designing a string takes up to seconds in the bass, so every core takes the next key.
+        // Designing a note takes up to seconds in the bass, so every core takes the next key.
         let next = AtomicUsize::new(0);
         let work = || {
             let take = || params.get(next.fetch_add(1, Ordering::Relaxed));
             std::iter::from_fn(take)
-                .map(|&p| (p.key, WaveguideString::new(p, fs)))
+                .map(|&p| (p.key, WaveguideNote::new(p, fs, soundboard)))
                 .collect::<Vec<_>>()
         };
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(params.len()));
-        let mut strings: Vec<_> = std::thread::scope(|scope| {
+        let mut notes: Vec<_> = std::thread::scope(|scope| {
             let handles: Vec<_> = (0..workers).map(|_| scope.spawn(work)).collect();
             handles
                 .into_iter()
-                .flat_map(|h| h.join().expect("string design panicked"))
+                .flat_map(|h| h.join().expect("note design panicked"))
                 .collect()
         });
-        strings.sort_by_key(|(key, _)| *key);
+        notes.sort_by_key(|(key, _)| *key);
         Self {
             first_key,
-            strings: strings.into_iter().map(|(_, s)| s).collect(),
+            notes: notes.into_iter().map(|(_, s)| s).collect(),
         }
     }
 }
@@ -152,14 +204,14 @@ impl CommutedEngine {
 impl Engine for CommutedEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(string) = index.and_then(|i| self.strings.get_mut(i)) {
-            string.strike(velocity);
+        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+            note.strike(velocity);
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
-        for s in &mut self.strings {
+        for s in &mut self.notes {
             s.process_add(left);
         }
         right.copy_from_slice(left);

@@ -1,11 +1,12 @@
-//! Renders one note to a WAV file: `render <modal|commuted> <key> <velocity> <seconds> <out.wav> [contact-ms]`
-//! With a contact time, a fixed force pulse replaces the hammer. A short one excites all partials, which the analysis needs.
+//! Renders one note to a WAV file: `render <modal|commuted> <key> <velocity> <seconds> <out.wav> [string | contact-ms]`
+//! `string` leaves one string on a rigid bridge without a soundboard, to measure it alone. With a contact time, a fixed
+//! force pulse also replaces the hammer. A short one excites all partials, which the analysis needs.
 //! `render params` prints the shared note parameters as CSV, for the analysis scripts.
 mod wav;
 
 use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
-use piano_core::{Engine, NoteParams, FIRST_KEY, LAST_KEY};
+use piano_core::{synthetic_soundboard, Engine, NoteParams, FIRST_KEY, LAST_KEY};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::time::Instant;
@@ -30,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let [name, key, velocity, seconds, path, contact @ ..] = args.as_slice() else {
         return Err(
-            "usage: render <modal|commuted> <key> <velocity 0-1> <seconds> <out.wav> [contact-ms]"
+            "usage: render <modal|commuted> <key> <velocity 0-1> <seconds> <out.wav> [string | contact-ms]"
                 .into(),
         );
     };
@@ -39,18 +40,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err(format!("key must be {FIRST_KEY}-{LAST_KEY}").into());
     }
     let seconds: f64 = seconds.parse()?;
-    let contact: Option<f64> = contact.first().map(|c| c.parse()).transpose()?;
+    let single = !contact.is_empty();
+    let contact: Option<f64> = match contact.first().map(String::as_str) {
+        None | Some("string") => None,
+        Some(ms) => Some(ms.parse()?),
+    };
     let params = |key| {
         let mut p = NoteParams::for_key(key);
+        if single {
+            p = p.single_string();
+        }
         if let Some(ms) = contact {
             p.contact = ms * 1e-3;
             p.fixed_pulse = true;
         }
         p
     };
+    let response = (!single).then(|| synthetic_soundboard(FS.into()));
+    let soundboard = response.as_deref();
     let mut engine: Box<dyn Engine> = match name.as_str() {
-        "modal" => Box::new(ModalEngine::with_params(FS.into(), key..=key, params)),
-        "commuted" => Box::new(CommutedEngine::with_params(FS.into(), key..=key, params)),
+        "modal" => Box::new(ModalEngine::with_params(
+            FS.into(),
+            key..=key,
+            params,
+            soundboard,
+        )),
+        "commuted" => Box::new(CommutedEngine::with_params(
+            FS.into(),
+            key..=key,
+            params,
+            soundboard,
+        )),
         _ => return Err(format!("unknown engine {name}").into()),
     };
     let (mut l, mut r) = ([0f32; BLOCK], [0f32; BLOCK]);

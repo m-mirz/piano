@@ -66,6 +66,17 @@ impl LoopDesign {
         d
     }
 
+    /// The same loop for a string that is slightly out of tune with this one.
+    pub fn retuned(&self, p: &NoteParams, fs: f64) -> Self {
+        let freqs: Vec<f64> = (1..=self.designed_partials)
+            .map(|n| TAU * p.partial(n as f64) / fs)
+            .collect();
+        let mut d = self.clone();
+        d.refine(p, fs, &freqs);
+        d.fit_loss(p, fs, &freqs);
+        d
+    }
+
     fn place_sections(p: &NoteParams, fs: f64, taps: usize, partials: usize) -> Self {
         // Everything below is per rad/sample, on a fine grid. It runs past the designed
         // partials so that the highest ones do not sit on the band edge.

@@ -1,7 +1,8 @@
-//! Modal string: one exactly discretised damped resonator per partial, struck by a felt hammer.
+//! Modal strings: one exactly discretised damped resonator per partial and string, struck by a felt
+//! hammer.
 use piano_core::{
-    hammer_speed, partial_count, Contact, Engine, ForcePulse, Hammer, ModeStep, NoteParams,
-    FIRST_KEY, LAST_KEY,
+    hammer_speed, partial_count, residual_force, synthetic_soundboard, Contact, Convolver, Engine,
+    ForcePulse, Hammer, ModeStep, NoteParams, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 
@@ -12,11 +13,13 @@ enum Excitation {
     Hammer(Hammer),
 }
 
-pub struct ModalString {
+pub struct ModalNote {
     params: NoteParams,
     fs: f64,
     step: ModeStep,
     contact: Contact,
+    /// Force on the bridge without delay, per newton on each string.
+    direct: f64,
     // The imaginary part is the partial's force on the bridge, in newtons.
     re: Vec<f64>,
     im: Vec<f64>,
@@ -24,18 +27,21 @@ pub struct ModalString {
     active: bool,
 }
 
-impl ModalString {
+impl ModalNote {
     pub fn new(params: NoteParams, fs: f64) -> Self {
         Self::with_contact(params, fs, Contact::new(&params, fs))
     }
 
     fn with_contact(params: NoteParams, fs: f64, contact: Contact) -> Self {
-        let count = partial_count(&params, fs);
+        let partials = partial_count(&params, fs);
+        let step = ModeStep::new(&params, partials, 1.0 / fs);
+        let count = step.count();
         Self {
             params,
             fs,
-            step: ModeStep::new(&params, count, 1.0 / fs),
+            step,
             contact,
+            direct: f64::from(params.strings) * residual_force(&params, partials),
             re: vec![0.0; count],
             im: vec![0.0; count],
             excitation: Excitation::None,
@@ -56,10 +62,6 @@ impl ModalString {
         };
     }
 
-    pub fn partials(&self) -> usize {
-        self.re.len()
-    }
-
     /// Adds the bridge force, in newtons, to `out`.
     pub fn process_add(&mut self, out: &mut [f32]) {
         if !self.active {
@@ -78,13 +80,18 @@ impl ModalString {
             Excitation::Pulse(pulse, age) => {
                 let force = pulse.at(*age as f64 / self.fs);
                 *age += 1;
-                self.step.advance(re, im, force, ones)
+                self.step.advance(re, im, force, ones) + self.direct * force
             }
             Excitation::Hammer(hammer) => {
-                if !self.contact.tick(hammer, re, im, |_| ()) {
+                let (mut force, mut steps) = (0.0, 0.0);
+                let add = |f| {
+                    force += f;
+                    steps += 1.0;
+                };
+                if !self.contact.tick(hammer, re, im, add) {
                     self.excitation = Excitation::None;
                 }
-                self.im.iter().sum()
+                self.im.iter().sum::<f64>() + self.direct * force / steps
             }
         }
     }
@@ -92,24 +99,34 @@ impl ModalString {
 
 pub struct ModalEngine {
     first_key: u8,
-    strings: Vec<ModalString>,
+    notes: Vec<ModalNote>,
+    soundboard: Option<Convolver>,
 }
 
 impl ModalEngine {
     pub fn new(fs: f64) -> Self {
-        Self::with_params(fs, FIRST_KEY..=LAST_KEY, NoteParams::for_key)
+        let soundboard = synthetic_soundboard(fs);
+        Self::with_params(
+            fs,
+            FIRST_KEY..=LAST_KEY,
+            NoteParams::for_key,
+            Some(&soundboard),
+        )
     }
 
-    /// Builds only the strings of `keys`, with `params` in place of the standard table.
+    /// Builds only the notes of `keys`, with `params` in place of the standard table.
+    /// Without a soundboard, the output is the force on the bridge in newtons.
     pub fn with_params(
         fs: f64,
         keys: RangeInclusive<u8>,
         params: impl Fn(u8) -> NoteParams,
+        soundboard: Option<&[f64]>,
     ) -> Self {
         let first_key = *keys.start();
         Self {
             first_key,
-            strings: keys.map(|k| ModalString::new(params(k), fs)).collect(),
+            notes: keys.map(|k| ModalNote::new(params(k), fs)).collect(),
+            soundboard: soundboard.map(Convolver::new),
         }
     }
 }
@@ -117,15 +134,18 @@ impl ModalEngine {
 impl Engine for ModalEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(string) = index.and_then(|i| self.strings.get_mut(i)) {
-            string.strike(velocity);
+        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+            note.strike(velocity);
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         left.fill(0.0);
-        for s in &mut self.strings {
+        for s in &mut self.notes {
             s.process_add(left);
+        }
+        if let Some(soundboard) = &mut self.soundboard {
+            soundboard.process(left);
         }
         right.copy_from_slice(left);
     }
@@ -150,12 +170,12 @@ mod tests {
     }
 
     fn strike(key: u8, velocity: f64) -> Strike {
-        let p = NoteParams::for_key(key);
+        let p = NoteParams::for_key(key).single_string();
         strike_with(p, velocity, Contact::new(&p, FS))
     }
 
     fn strike_with(p: NoteParams, velocity: f64, contact: Contact) -> Strike {
-        let mut s = ModalString::with_contact(p, FS, contact);
+        let mut s = ModalNote::with_contact(p, FS, contact);
         s.strike(velocity);
         let start = 0.5 * p.hammer.mass * hammer_speed(velocity).powi(2);
         let (mut hammer, mut time) = (0.0, 0.0);
@@ -210,7 +230,7 @@ mod tests {
     #[test]
     fn contact_steps_are_fine_enough() {
         for key in FIRST_KEY..=LAST_KEY {
-            let p = NoteParams::for_key(key);
+            let p = NoteParams::for_key(key).single_string();
             for velocity in [0.0, 0.2, 0.5, 0.8, 1.0] {
                 let coarse = strike(key, velocity).amplitudes;
                 let fine = strike_with(p, velocity, Contact::with_steps(&p, FS, 512)).amplitudes;

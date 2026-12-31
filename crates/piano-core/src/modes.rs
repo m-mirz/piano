@@ -1,4 +1,4 @@
-use crate::{Hammer, NoteParams};
+use crate::{unison_modes, Hammer, NoteParams};
 use std::f64::consts::PI;
 
 /// Partials above this fraction of the sample rate are left out.
@@ -11,39 +11,63 @@ pub fn partial_count(p: &NoteParams, fs: f64) -> usize {
     p.partial_number(MAX_FREQ * fs).floor() as usize
 }
 
-/// One step in time of every partial of a string, as exactly discretised damped resonators.
-/// The imaginary part of a partial's state is its force on the bridge, in newtons.
+/// Force on the bridge per unit of force on the strings from the partials above the first `count`.
+/// Far below their own frequencies these follow the hammer without delay. Without them the slow push
+/// of the hammer reaches the bridge too strongly or too weakly in the treble.
+pub fn residual_force(p: &NoteParams, count: usize) -> f64 {
+    (count + 1..count + 20_000)
+        .map(|n| {
+            let n = n as f64;
+            2.0 * p.shape_at_hammer(n) / (PI * n * (1.0 + p.b * n * n))
+        })
+        .sum()
+}
+
+/// One step in time of every mode of a note's strings, as exactly discretised damped resonators:
+/// for each partial, one mode per string. The imaginary part of a mode's state is its force on the
+/// bridge, in newtons.
 pub struct ModeStep {
-    // Rotation (cos, sin, already scaled by decay) and input gain per partial.
+    // Rotation (cos, sin, already scaled by decay) and input gain per mode.
     cos: Vec<f64>,
     sin: Vec<f64>,
-    gain: Vec<f64>,
+    gain_re: Vec<f64>,
+    gain_im: Vec<f64>,
 }
 
 impl ModeStep {
+    /// Covers `count` partials.
     pub fn new(p: &NoteParams, count: usize, dt: f64) -> Self {
+        let modes = count * usize::from(p.strings);
         let mut s = Self {
-            cos: Vec::with_capacity(count),
-            sin: Vec::with_capacity(count),
-            gain: Vec::with_capacity(count),
+            cos: Vec::with_capacity(modes),
+            sin: Vec::with_capacity(modes),
+            gain_re: Vec::with_capacity(modes),
+            gain_im: Vec::with_capacity(modes),
         };
         for n in 1..=count {
             let n = n as f64;
-            let f = p.partial(n);
-            let r = (-p.decay(f) * dt).exp();
-            let w = 2.0 * PI * f * dt;
-            s.cos.push(r * w.cos());
-            s.sin.push(r * w.sin());
             // Bridge force response to a unit force impulse at the strike point:
-            // 4 f0 sin(n pi x) / sqrt(1 + B n^2). String mass cancels out.
+            // 4 f0 sin(n pi x) / sqrt(1 + B n^2), with x from the bridge. String mass cancels out.
             let stretch = (1.0 + p.b * n * n).sqrt();
-            s.gain
-                .push(4.0 * p.f0 / stretch * (n * PI * p.strike).sin() * dt);
+            let gain = 4.0 * p.f0 / stretch * p.shape_at_hammer(n) * dt;
+            for mode in unison_modes(p, n) {
+                let r = (mode.rate.re * dt).exp();
+                let w = (2.0 * PI * p.partial(n) + mode.rate.im) * dt;
+                s.cos.push(r * w.cos());
+                s.sin.push(r * w.sin());
+                s.gain_re.push(gain * mode.weight.re);
+                s.gain_im.push(gain * mode.weight.im);
+            }
         }
         s
     }
 
-    /// Applies `force`, advances, and returns the partials' sum weighted by `weight`.
+    /// Number of modes.
+    pub fn count(&self) -> usize {
+        self.cos.len()
+    }
+
+    /// Applies `force` to each string, advances, and returns the modes' sum weighted by `weight`.
     pub fn advance(
         &self,
         re: &mut [f64],
@@ -52,10 +76,13 @@ impl ModeStep {
         weight: impl Iterator<Item = f64>,
     ) -> f64 {
         let mut sum = 0.0;
-        let coeffs = self.cos.iter().zip(&self.sin).zip(&self.gain);
-        for (((re, im), ((c, s), g)), weight) in re.iter_mut().zip(im).zip(coeffs).zip(weight) {
-            let r = *re + g * force;
-            let i = *im;
+        let gains = self.gain_re.iter().zip(&self.gain_im);
+        let coeffs = self.cos.iter().zip(&self.sin).zip(gains);
+        for (((re, im), ((c, s), (g_re, g_im))), weight) in
+            re.iter_mut().zip(im).zip(coeffs).zip(weight)
+        {
+            let r = *re + g_re * force;
+            let i = *im + g_im * force;
             *re = r * c - i * s;
             *im = r * s + i * c;
             sum += *im * weight;
@@ -74,10 +101,10 @@ fn contact_steps(key: u8) -> usize {
     }
 }
 
-/// A string at the hammer's strike point, stepped finely enough to follow the contact.
+/// A note's strings at the hammer's strike point, stepped finely enough to follow the contact.
 pub struct Contact {
     step: ModeStep,
-    /// Displacement at the strike point per unit of each partial's bridge force.
+    /// Displacement at the strike point per unit of each mode's bridge force, averaged over the strings.
     compliance: Vec<f64>,
     steps: usize,
     dt: f64,
@@ -96,7 +123,10 @@ impl Contact {
         Self {
             step: ModeStep::new(p, count, dt),
             compliance: (1..=count)
-                .map(|n| (n as f64 * PI * p.strike).sin() * mode_displacement(p, n))
+                .flat_map(|n| {
+                    let shape = p.shape_at_hammer(n as f64) / f64::from(p.strings);
+                    std::iter::repeat_n(shape * mode_displacement(p, n), p.strings.into())
+                })
                 .collect(),
             steps,
             dt,
@@ -130,7 +160,7 @@ impl Contact {
     }
 }
 
-/// Force of a hammer on a resting string.
+/// Force of a hammer on each of a note's resting strings.
 pub struct Strike {
     /// Newtons, `steps` values per sample.
     pub force: Vec<f64>,
@@ -140,7 +170,7 @@ pub struct Strike {
 impl Strike {
     pub fn new(p: &NoteParams, fs: f64, speed: f64) -> Self {
         let contact = Contact::new(p, fs);
-        let count = partial_count(p, fs);
+        let count = contact.step.count();
         let (mut re, mut im) = (vec![0.0; count], vec![0.0; count]);
         let mut hammer = Hammer::new(p.hammer, speed, 0.0);
         let mut force = Vec::new();

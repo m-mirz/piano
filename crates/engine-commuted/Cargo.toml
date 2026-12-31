@@ -1,0 +1,7 @@
+[package]
+name = "engine-commuted"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+piano-core.workspace = true

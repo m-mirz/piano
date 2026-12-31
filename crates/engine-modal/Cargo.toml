@@ -1,0 +1,7 @@
+[package]
+name = "engine-modal"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+piano-core.workspace = true

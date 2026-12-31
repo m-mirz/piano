@@ -1,5 +1,5 @@
 //! Renders one note to a WAV file: `render <modal|commuted> <key> <velocity> <seconds> <out.wav> [contact-ms]`
-//! A short contact time excites all partials, which the analysis needs.
+//! With a contact time, a fixed force pulse replaces the hammer. A short one excites all partials, which the analysis needs.
 //! `render params` prints the shared note parameters as CSV, for the analysis scripts.
 mod wav;
 
@@ -44,6 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let mut p = NoteParams::for_key(key);
         if let Some(ms) = contact {
             p.contact = ms * 1e-3;
+            p.fixed_pulse = true;
         }
         p
     };

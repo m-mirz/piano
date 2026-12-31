@@ -1,8 +1,10 @@
 //! Physical parameters per note.
 //!
-//! These are plausible starting values, not measurements of one instrument.
-//! They follow the general shape of published piano data and are to be refitted
+//! The hammers are a published fit to one grand piano. The rest are plausible starting
+//! values that follow the general shape of published piano data. All are to be refitted
 //! against recordings before the engines are judged.
+
+use crate::HammerParams;
 
 pub const FIRST_KEY: u8 = 21;
 pub const LAST_KEY: u8 = 108;
@@ -19,8 +21,13 @@ pub struct NoteParams {
     pub loss_quad: f64,
     /// Hammer position as a fraction of string length.
     pub strike: f64,
-    /// Duration of the fixed M1 force pulse, in seconds.
+    /// Mass of one string, in kg.
+    pub string_mass: f64,
+    pub hammer: HammerParams,
+    /// Duration of the fixed force pulse, in seconds.
     pub contact: f64,
+    /// Drives the string with the fixed pulse instead of the hammer, to measure the string alone.
+    pub fixed_pulse: bool,
 }
 
 impl NoteParams {
@@ -58,6 +65,18 @@ impl NoteParams {
                 ],
             ),
             strike: interp_log(m, &[(21.0, 0.122), (60.0, 0.118), (108.0, 0.07)]),
+            string_mass: interp_log(
+                m,
+                &[
+                    (21.0, 0.2),
+                    (36.0, 0.035),
+                    (60.0, 3.93e-3),
+                    (96.0, 4.67e-4),
+                    (108.0, 2.5e-4),
+                ],
+            ),
+            hammer: hammer(key),
+            fixed_pulse: false,
             contact: interp_log(m, &[(21.0, 4.0e-3), (60.0, 2.0e-3), (108.0, 0.5e-3)]),
         }
     }
@@ -82,6 +101,33 @@ impl NoteParams {
     /// Amplitude decay rate at `f` Hz, in 1/s.
     pub fn decay(&self, f: f64) -> f64 {
         self.loss_const + self.loss_quad * f * f
+    }
+}
+
+/// Stulov's fit to measured hammers of a grand piano, shared among the strings of the note.
+///
+/// Mass, stiffness and exponent: Kartofelev and Stulov, Acoustics High Tatras 2009, eq. 9.
+/// Relaxation: J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after
+/// Stulov 2003. That fit turns negative for the top three keys, which get none.
+fn hammer(key: u8) -> HammerParams {
+    let n = f64::from(key - FIRST_KEY + 1);
+    let share = 1.0 / f64::from(string_count(key));
+    let exponent = 3.7 + 0.015 * n;
+    HammerParams {
+        mass: share * 1e-3 * (11.074 - 0.074 * n + 1e-4 * n * n),
+        // Published in N/mm^p.
+        stiffness: share * 183.0 * (0.045 * n).exp() * 1000f64.powf(exponent),
+        exponent,
+        relaxation: 1e-6 * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
+    }
+}
+
+/// Strings per note, with breaks where many grand pianos have them.
+fn string_count(key: u8) -> u8 {
+    match key {
+        ..=30 => 1,
+        31..=42 => 2,
+        43.. => 3,
     }
 }
 

@@ -1,6 +1,8 @@
 //! Everything the two piano engines share.
+mod hammer;
 mod params;
 mod pulse;
+pub use hammer::{hammer_speed, Hammer, HammerParams};
 pub use params::{NoteParams, FIRST_KEY, LAST_KEY};
 pub use pulse::ForcePulse;
 

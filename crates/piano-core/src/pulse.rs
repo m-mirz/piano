@@ -1,6 +1,6 @@
 use crate::NoteParams;
 
-/// Fixed hammer force used until M2 replaces it with a simulated hammer.
+/// Fixed force that does not depend on the string, to measure the string alone.
 /// A squared half-sine: smooth at both ends, evaluable at any time.
 #[derive(Clone, Copy, Debug)]
 pub struct ForcePulse {
@@ -11,7 +11,7 @@ pub struct ForcePulse {
 }
 
 impl ForcePulse {
-    /// Velocity changes loudness only; brightness follows in M2.
+    /// Velocity changes loudness only, unlike with a hammer.
     pub fn new(p: &NoteParams, velocity: f64) -> Self {
         Self {
             peak: 20.0 * velocity,

@@ -26,6 +26,8 @@ pub struct NoteParams {
     pub strings: u8,
     /// Tuning of each string relative to the note's, in cents. The last is for motion sideways.
     pub detune: [f64; 4],
+    /// Inharmonicity of each string relative to `b`.
+    pub stiffness: [f64; 3],
     /// Decay in 1/s that the bridge adds to the first partial for each string that moves along.
     pub bridge_loss: f64,
     /// Force on the bridge from motion of the strings parallel to the soundboard, relative to that of
@@ -102,6 +104,7 @@ impl NoteParams {
             strike: interp_log(m, &[(21.0, 0.122), (60.0, 0.118), (108.0, 0.07)]),
             strings,
             detune: detune(key, strings),
+            stiffness: stiffness(key, strings),
             bridge_loss: (early - late) / f64::from(strings),
             sideways: match strings {
                 1 => 0.25,
@@ -129,6 +132,7 @@ impl NoteParams {
             strings: 1,
             bridge_loss: 0.0,
             detune: [0.0; 4],
+            stiffness: [1.0; 3],
             sideways: 0.0,
             ..self
         }
@@ -140,9 +144,18 @@ impl NoteParams {
         (n * PI * (1.0 - self.strike)).sin()
     }
 
-    /// Frequency of string `i` relative to the note's.
-    pub fn detune_ratio(&self, i: usize) -> f64 {
-        2f64.powf(self.detune[i] / 1200.0)
+    /// The note's parameters with the pitch and stiffness of string `i` alone.
+    pub fn string(self, i: usize) -> Self {
+        Self {
+            f0: self.f0 * 2f64.powf(self.detune[i] / 1200.0),
+            b: self.b * self.stiffness[i],
+            ..self
+        }
+    }
+
+    /// Frequency of partial `n` of string `i` relative to the note's.
+    pub fn detune_ratio(&self, i: usize, n: f64) -> f64 {
+        self.string(i).partial(n) / self.partial(n)
     }
 
     /// The same for the motion parallel to the soundboard.
@@ -211,6 +224,17 @@ fn hammer(key: u8) -> HammerParams {
     }
 }
 
+/// Wound strings of one note differ in stiffness, and their partials drift apart. In the Salamander
+/// recordings of six notes from F#1 to A2 it differs by 3 to 8 %, from C3 up not visibly.
+fn stiffness(key: u8, strings: u8) -> [f64; 3] {
+    const LAST_WOUND: u8 = 46;
+    match strings {
+        2 => [1.0, 0.94, 1.0],
+        3 if key <= LAST_WOUND => [1.0, 1.02, 0.95],
+        _ => [1.0; 3],
+    }
+}
+
 /// No two notes of a piano are detuned alike; with one pattern for all, chords beat too regularly.
 fn detune(key: u8, strings: u8) -> [f64; 4] {
     let mut random = Random::new(u64::from(key));
@@ -232,8 +256,8 @@ fn detune(key: u8, strings: u8) -> [f64; 4] {
 /// Strings per note, with breaks where many grand pianos have them.
 fn string_count(key: u8) -> u8 {
     match key {
-        ..=30 => 1,
-        31..=42 => 2,
+        ..=28 => 1,
+        29..=42 => 2,
         43.. => 3,
     }
 }

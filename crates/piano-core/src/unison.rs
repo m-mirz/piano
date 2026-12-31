@@ -43,7 +43,7 @@ pub(crate) fn coupled_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
     }
     assert!(g > 0.0, "several strings need a bridge that couples them");
     let single: Vec<Complex> = (0..count)
-        .map(|i| Complex::new(0.0, TAU * p.partial(n) * (p.detune_ratio(i) - 1.0)))
+        .map(|i| Complex::new(0.0, TAU * p.partial(n) * (p.detune_ratio(i, n) - 1.0)))
         .collect();
     // Durand-Kerner on prod(s - s_i) + g * sum_i(prod_{k != i}(s - s_k)), all roots at once.
     let value = |s: Complex| {
@@ -107,7 +107,7 @@ mod tests {
 
                 let (g, loss) = (p.bridge_rate(n), p.decay(p.partial(n)));
                 let own: Vec<Complex> = (0..count)
-                    .map(|i| Complex::new(-loss, TAU * p.partial(n) * (p.detune_ratio(i) - 1.0)))
+                    .map(|i| Complex::new(-loss, TAU * p.partial(n) * (p.detune_ratio(i, n) - 1.0)))
                     .collect();
                 let slope = |a: &[Complex]| -> Vec<Complex> {
                     let sum = a.iter().fold(Complex::default(), |s, &a| s + a);

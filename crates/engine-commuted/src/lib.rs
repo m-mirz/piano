@@ -153,22 +153,22 @@ impl WaveguideNote {
     pub fn new(params: NoteParams, fs: f64, soundboard: Option<&Soundboard>) -> Self {
         let design = LoopDesign::new(&params, fs);
         let count = usize::from(params.strings);
-        let tuned = |ratio: f64| {
-            let mut p = params;
-            p.f0 *= ratio;
-            if ratio == 1.0 {
+        let tuned = |p: NoteParams| {
+            if (p.f0, p.b) == (params.f0, params.b) {
                 design.clone()
             } else {
                 design.retuned(&p, fs)
             }
         };
-        let mut designs: Vec<LoopDesign> =
-            (0..count).map(|i| tuned(params.detune_ratio(i))).collect();
+        let mut designs: Vec<LoopDesign> = (0..count).map(|i| tuned(params.string(i))).collect();
         let mut levels = [0.0; LANES];
         levels[..count].fill(1.0);
         let coupled = levels;
         if params.sideways > 0.0 {
-            designs.push(tuned(params.sideways_ratio()));
+            designs.push(tuned(NoteParams {
+                f0: params.f0 * params.sideways_ratio(),
+                ..params
+            }));
             levels[count] = params.sideways;
         }
         // Waves that move together lose `count` shares each time they meet the bridge.

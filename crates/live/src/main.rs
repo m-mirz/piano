@@ -1,9 +1,11 @@
-//! Plays the engines from a MIDI keyboard: `live [volume-dB] [buffer-ms] [sound device]`
+//! Plays the engines from a MIDI keyboard: `live [test] [volume-dB] [buffer-ms] [sound device]`
 mod alsa;
+mod chirp;
 mod limiter;
 mod message;
 
 use alsa::{raise_priority, Input, Output};
+use chirp::Chirp;
 use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
 use limiter::Limiter;
@@ -32,6 +34,8 @@ struct Status {
     /// Blocks that the limiter turned down.
     limited: AtomicU32,
     engine: AtomicU32,
+    /// Longest time in frames from a message to its sound.
+    latency: AtomicU32,
 }
 
 struct Player {
@@ -115,6 +119,12 @@ fn play(mut player: Player, mut output: Output, queue: &Queue, status: &Status) 
             .fetch_add(u32::from(limited), Ordering::Relaxed);
         match output.write(&out) {
             Ok(dropped) => {
+                // Everything still to be heard, a block in the limiter, and one that the message may
+                // have waited for.
+                if let Some(delay) = output.delay() {
+                    let latency = delay + 2 * BLOCK as u32;
+                    status.latency.fetch_max(latency, Ordering::Relaxed);
+                }
                 status
                     .dropouts
                     .fetch_add(u32::from(dropped), Ordering::Relaxed);
@@ -128,11 +138,13 @@ fn play(mut player: Player, mut output: Output, queue: &Queue, status: &Status) 
 }
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
+    let mut args = std::env::args().skip(1).peekable();
+    // Every key plays the same short sweep, to measure the latency.
+    let test = args.next_if(|a| a == "test").is_some();
     let mut number = |default: f64| match args.next() {
         Some(v) => v
             .parse()
-            .map_err(|_| "usage: live [volume-dB] [buffer-ms] [sound device]"),
+            .map_err(|_| "usage: live [test] [volume-dB] [buffer-ms] [sound device]"),
         None => Ok(default),
     };
     let volume = number(-16.0)?;
@@ -140,12 +152,19 @@ fn main() -> Result<(), String> {
     let buffer = number(DEFAULT_BUFFER)?.clamp(5.0, 200.0);
     let device = args.next().unwrap_or_else(|| "default".into());
 
-    eprintln!("Building both engines ...");
+    let fs = RATE.into();
+    let engines: [Box<dyn Engine + Send>; 2] = if test {
+        eprintln!("Test: every key plays the same short sweep.");
+        [Box::new(Chirp::new(fs)), Box::new(Chirp::new(fs))]
+    } else {
+        eprintln!("Building both engines ...");
+        [
+            Box::new(ModalEngine::new(fs)),
+            Box::new(CommutedEngine::new(fs)),
+        ]
+    };
     let player = Player {
-        engines: [
-            Box::new(ModalEngine::new(RATE.into())),
-            Box::new(CommutedEngine::new(RATE.into())),
-        ],
+        engines,
         fade: [0; 2],
         played: 0,
         pedal: 0.0,
@@ -191,12 +210,14 @@ fn main() -> Result<(), String> {
             let load = status.load.swap(0, Ordering::Relaxed);
             let dropouts = status.dropouts.swap(0, Ordering::Relaxed);
             let limited = status.limited.swap(0, Ordering::Relaxed);
+            let latency = status.latency.swap(0, Ordering::Relaxed);
             if dropouts > 0 || limited > 0 || shown != Some(engine) || load > 700 {
                 shown = Some(engine);
                 eprintln!(
-                    "{}: busiest block took {:.0} % of its time, {dropouts} dropouts, {limited} blocks turned down",
-                    NAMES[engine as usize],
-                    f64::from(load) / 10.0
+                    "{}: busiest block took {:.0} % of its time, {dropouts} dropouts, {limited} blocks turned down, latency up to {:.0} ms",
+                    if test { "test" } else { NAMES[engine as usize] },
+                    f64::from(load) / 10.0,
+                    1e3 * f64::from(latency) / f64::from(RATE)
                 );
             }
         }

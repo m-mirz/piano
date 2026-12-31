@@ -26,6 +26,7 @@ extern "C" {
     fn snd_pcm_get_params(pcm: *mut c_void, buffer: *mut c_ulong, period: *mut c_ulong) -> c_int;
     fn snd_pcm_writei(pcm: *mut c_void, frames: *const c_void, count: c_ulong) -> c_long;
     fn snd_pcm_recover(pcm: *mut c_void, error: c_int, silent: c_int) -> c_int;
+    fn snd_pcm_delay(pcm: *mut c_void, frames: *mut c_long) -> c_int;
     fn snd_pcm_close(pcm: *mut c_void) -> c_int;
 
     fn snd_seq_open(
@@ -138,6 +139,14 @@ impl Output {
         // SAFETY: the handle is open and both numbers live through the call.
         unsafe { snd_pcm_get_params(self.0, &mut buffer, &mut period) };
         (buffer, period)
+    }
+
+    /// Frames written that have not been heard yet, as far as the sound system knows.
+    pub fn delay(&self) -> Option<u32> {
+        let mut frames = 0;
+        // SAFETY: the handle is open and `frames` lives through the call.
+        let result = unsafe { snd_pcm_delay(self.0, &mut frames) };
+        (result >= 0).then(|| frames.max(0) as u32)
     }
 
     /// Waits until there is room for all `samples`. Returns true if the sound had dropped out.

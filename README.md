@@ -29,6 +29,17 @@ those plugged in later. Type and press Enter:
 and 21 ms. A longer buffer helps against dropouts, but keys respond later. The name of an ALSA sound
 device may follow.
 
+### Latency
+
+The program shows how long its sound takes to leave the computer, as far as the sound system knows. To
+measure all of it, from the key to the ear, start the test mode, in which every key plays a short
+sweep, and record it with a microphone next to the keyboard:
+
+```
+cargo run --release -p live -- test -16 11
+.venv/bin/python analysis/latency.py
+```
+
 ### Priority
 
 If other programs keep the processor busy, the sound can come too late, which is heard as clicks or crackling and shown as `dropouts`. The program asks to run

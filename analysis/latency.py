@@ -1,6 +1,6 @@
 """Measure the time from a key's thud to its sound with a microphone.
 
-Start the live program in its test mode, `live test -16 11`, in which every key plays the same short
+Start the live program in its test mode, `live test`, in which every key plays the same short
 sweep. Put the microphone next to the keyboard and the loudspeaker, run this from the repository
 root and strike any key hard once a second: .venv/bin/python analysis/latency.py
 It records 20 seconds. The argument is a recording to measure instead, or another ALSA device than

@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 const BLOCK: usize = 128;
-/// In milliseconds: eight blocks.
-const DEFAULT_BUFFER: f64 = 8e3 * BLOCK as f64 / RATE as f64;
+/// In milliseconds: four blocks.
+const DEFAULT_BUFFER: f64 = 4e3 * BLOCK as f64 / RATE as f64;
 const NAMES: [&str; 2] = ["modal", "commuted"];
 /// Bridge force in newtons to full scale at 0 dB.
 const OUTPUT_GAIN: f32 = 1.0 / 60.0;
@@ -149,7 +149,7 @@ fn main() -> Result<(), String> {
             .map_err(|_| "usage: live [test] [volume-dB] [buffer-ms] [sound device]"),
         None => Ok(default),
     };
-    let volume = number(-16.0)?;
+    let volume = number(-10.0)?;
     // A longer buffer bridges longer interruptions, but keys respond later.
     let buffer = number(DEFAULT_BUFFER)?.clamp(5.0, 200.0);
     let device = args.next().unwrap_or_else(|| "default".into());

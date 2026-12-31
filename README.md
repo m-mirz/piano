@@ -26,9 +26,9 @@ those plugged in later. Type and press Enter:
 | `s` | show load, latency and the dropouts since the start |
 | `q` | quit |
 
-`cargo run --release -p live -- -20 40` starts at -20 dB with a buffer of 40 ms. The defaults are -16 dB
-and 21 ms. A longer buffer helps against dropouts, but keys respond later. The name of an ALSA sound
-device may follow.
+`cargo run --release -p live -- -20 40` starts at -20 dB with a buffer of 40 ms. The defaults are -10 dB
+and 11 ms. A longer buffer helps against dropouts, which are likely without the priority described
+below, but keys respond later. The name of an ALSA sound device may follow.
 
 ### Latency
 
@@ -37,7 +37,7 @@ measure all of it, from the key to the ear, start the test mode, in which every 
 sweep, and record it with a microphone next to the keyboard:
 
 ```
-cargo run --release -p live -- test -16 11
+cargo run --release -p live -- test
 .venv/bin/python analysis/latency.py
 ```
 

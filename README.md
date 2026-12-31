@@ -23,6 +23,7 @@ those plugged in later. Type and press Enter:
 |---|---|
 | nothing | switch between the engines |
 | `+` or `-` | louder or softer by 2 dB |
+| `s` | show load, latency and the dropouts since the start |
 | `q` | quit |
 
 `cargo run --release -p live -- -20 40` starts at -20 dB with a buffer of 40 ms. The defaults are -16 dB

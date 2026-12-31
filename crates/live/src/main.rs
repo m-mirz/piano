@@ -11,7 +11,7 @@ use engine_modal::ModalEngine;
 use limiter::Limiter;
 use message::{Message, Queue};
 use piano_core::{Engine, FIRST_KEY, LAST_KEY};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -36,6 +36,8 @@ struct Status {
     engine: AtomicU32,
     /// Longest time in frames from a message to its sound.
     latency: AtomicU32,
+    /// The user wants to see the figures.
+    asked: AtomicBool,
 }
 
 struct Player {
@@ -187,7 +189,7 @@ fn main() -> Result<(), String> {
         1e3 * period as f64 / f64::from(RATE)
     );
     eprintln!(
-        "Enter switches the engine, + and - then Enter change the volume, q then Enter quits."
+        "Enter switches the engine. Before Enter, + or - changes the volume, s shows how it runs, q quits."
     );
 
     let queue = Arc::new(Queue::new());
@@ -202,16 +204,21 @@ fn main() -> Result<(), String> {
             return;
         }
     });
+    let s = status.clone();
     std::thread::spawn(move || {
+        let start = Instant::now();
+        let mut total = 0;
         let mut shown = None;
         loop {
             std::thread::sleep(Duration::from_secs(1));
-            let engine = status.engine.load(Ordering::Relaxed);
-            let load = status.load.swap(0, Ordering::Relaxed);
-            let dropouts = status.dropouts.swap(0, Ordering::Relaxed);
-            let limited = status.limited.swap(0, Ordering::Relaxed);
-            let latency = status.latency.swap(0, Ordering::Relaxed);
-            if dropouts > 0 || limited > 0 || shown != Some(engine) || load > 700 {
+            let engine = s.engine.load(Ordering::Relaxed);
+            let load = s.load.swap(0, Ordering::Relaxed);
+            let dropouts = s.dropouts.swap(0, Ordering::Relaxed);
+            let limited = s.limited.swap(0, Ordering::Relaxed);
+            let latency = s.latency.swap(0, Ordering::Relaxed);
+            let asked = s.asked.swap(false, Ordering::Relaxed);
+            total += dropouts;
+            if asked || dropouts > 0 || limited > 0 || shown != Some(engine) || load > 700 {
                 shown = Some(engine);
                 eprintln!(
                     "{}: busiest block took {:.0} % of its time, {dropouts} dropouts, {limited} blocks turned down, latency up to {:.0} ms",
@@ -220,6 +227,10 @@ fn main() -> Result<(), String> {
                     1e3 * f64::from(latency) / f64::from(RATE)
                 );
             }
+            if asked {
+                let minutes = start.elapsed().as_secs_f64() / 60.0;
+                eprintln!("{total} dropouts in the {minutes:.1} minutes since the start.");
+            }
         }
     });
     for line in std::io::stdin().lines() {
@@ -227,6 +238,7 @@ fn main() -> Result<(), String> {
             "" => queue.send(Message::Switch),
             "+" => queue.send(Message::Louder),
             "-" => queue.send(Message::Softer),
+            "s" => status.asked.store(true, Ordering::Relaxed),
             "q" => break,
             other => eprintln!("Unknown command {other}"),
         }

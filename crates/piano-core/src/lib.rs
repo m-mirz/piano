@@ -7,6 +7,7 @@ mod modes;
 mod params;
 mod pulse;
 mod random;
+mod resonance;
 mod soundboard;
 mod unison;
 pub use convolver::Convolver;
@@ -16,6 +17,7 @@ pub use hammer::{hammer_speed, Hammer, HammerParams};
 pub use modes::{mode_displacement, partial_count, residual_force, Contact, ModeStep, Strike};
 pub use params::{NoteParams, FIRST_KEY, LAST_KEY};
 pub use pulse::ForcePulse;
+pub use resonance::Resonance;
 pub use soundboard::{Soundboard, Widener};
 pub use unison::{unison_modes, UnisonMode};
 

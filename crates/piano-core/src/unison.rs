@@ -31,7 +31,7 @@ pub fn unison_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
 /// `a_i' = (j d_i - loss) a_i - g * sum(a)`. The answer of `sum(a)` to equal strikes is
 /// `S / (1 + g S)` with `S = sum(1 / (s - j d_i + loss))`; its poles and residues are the modes.
 /// Moving together, the strings lose energy fast; moving against each other, slowly.
-fn coupled_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
+pub(crate) fn coupled_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
     let loss = p.decay(p.partial(n));
     let g = p.bridge_rate(n);
     let count = usize::from(p.strings);

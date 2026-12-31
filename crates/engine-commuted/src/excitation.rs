@@ -248,17 +248,27 @@ struct Sections {
     b1: [f64; POLE_PAIRS],
 }
 
+/// One strike on its way through the table and the filter.
+struct Playing {
+    weights: [f64; WEIGHTS],
+    sections: Sections,
+    s1: [f64; POLE_PAIRS],
+    s2: [f64; POLE_PAIRS],
+    /// Next sample to play.
+    position: usize,
+}
+
+/// Strikes of a key that can sound at once. The soundboard still answers to one when the next
+/// comes.
+const STRIKES: usize = 3;
+
 /// Plays a key's table through its filter.
 pub struct Excitation {
     table: Vec<f32>,
     /// None if the table already holds the fixed pulse at full velocity.
     filter: Option<FilterDesign>,
-    weights: [f64; WEIGHTS],
-    sections: Sections,
-    s1: [f64; POLE_PAIRS],
-    s2: [f64; POLE_PAIRS],
-    /// Next sample to play, and where to stop.
-    position: usize,
+    strikes: [Playing; STRIKES],
+    /// Where to stop.
     end: usize,
 }
 
@@ -285,44 +295,62 @@ impl Excitation {
         Self {
             table: table.iter().map(|&x| x as f32).collect(),
             filter,
-            weights: [0.0; WEIGHTS],
-            sections: Sections::default(),
-            s1: [0.0; POLE_PAIRS],
-            s2: [0.0; POLE_PAIRS],
-            position: end,
+            strikes: std::array::from_fn(|_| Playing::new([0.0; WEIGHTS], end)),
             end,
         }
     }
 
     pub fn finished(&self) -> bool {
-        self.position >= self.end
+        self.strikes.iter().all(|s| s.position >= self.end)
     }
 
+    /// Starts a strike in place of the oldest.
     pub fn strike(&mut self, velocity: f64) {
-        self.position = 0;
         let velocity = velocity.clamp(0.0, 1.0);
-        self.weights = match &self.filter {
+        let weights = match &self.filter {
             Some(f) => f.at(velocity),
             None => [velocity; WEIGHTS],
         };
+        let oldest = self.strikes.iter_mut().max_by_key(|s| s.position);
+        let new = oldest.expect("there is room for a strike");
+        *new = Playing::new(weights, 0);
         if let Some(f) = &self.filter {
             for (i, (a1, a2)) in f.poles.iter().enumerate() {
-                self.sections.a1[i] = *a1;
-                self.sections.a2[i] = *a2;
-                self.sections.b0[i] = self.weights[2 * i];
-                self.sections.b1[i] = self.weights[2 * i + 1];
+                new.sections.a1[i] = *a1;
+                new.sections.a2[i] = *a2;
+                new.sections.b0[i] = weights[2 * i];
+                new.sections.b1[i] = weights[2 * i + 1];
             }
         }
     }
 
     pub fn tick(&mut self) -> f64 {
-        if self.position >= self.end {
-            return 0.0;
+        let mut out = 0.0;
+        for strike in &mut self.strikes {
+            if strike.position < self.end {
+                let x = self.table.get(strike.position).copied().unwrap_or(0.0);
+                out += strike.tick(x.into(), self.filter.is_some());
+            }
         }
-        let x = f64::from(self.table.get(self.position).copied().unwrap_or(0.0));
+        out
+    }
+}
+
+impl Playing {
+    fn new(weights: [f64; WEIGHTS], position: usize) -> Self {
+        Self {
+            weights,
+            sections: Sections::default(),
+            s1: [0.0; POLE_PAIRS],
+            s2: [0.0; POLE_PAIRS],
+            position,
+        }
+    }
+
+    fn tick(&mut self, x: f64, filtered: bool) -> f64 {
         self.position += 1;
         let mut out = self.weights[WEIGHTS - 1] * x;
-        if self.filter.is_some() {
+        if filtered {
             let mut y = [0.0; POLE_PAIRS];
             let c = &self.sections;
             for i in 0..POLE_PAIRS {

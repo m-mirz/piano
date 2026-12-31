@@ -2,7 +2,7 @@
 //! hammer.
 use piano_core::{
     hammer_speed, partial_count, residual_force, Contact, Convolver, Damper, Engine, ForcePulse,
-    Hammer, ModeStep, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY,
+    Hammer, ModeStep, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 
@@ -78,17 +78,19 @@ impl ModalNote {
         };
     }
 
-    /// Adds the bridge force, in newtons, to `out`.
-    pub fn process_add(&mut self, out: &mut [f32]) {
+    /// Adds the bridge force, in newtons, to `out`. Returns false if the note is silent.
+    pub fn process_add(&mut self, out: &mut [f32]) -> bool {
+        let sounds = self.live > 0;
         for out in out.chunks_mut(CHECK) {
             if self.live == 0 {
-                return;
+                break;
             }
             for o in out.iter_mut() {
                 *o += (self.voicing * self.tick()) as f32;
             }
             self.settle();
         }
+        sounds
     }
 
     fn damp(&mut self, change: impl FnOnce(&mut Damper)) {
@@ -163,6 +165,7 @@ impl ModalNote {
 pub struct ModalEngine {
     first_key: u8,
     notes: Vec<ModalNote>,
+    resonance: Resonance,
     soundboard: Option<(Convolver, Widener)>,
 }
 
@@ -188,6 +191,7 @@ impl ModalEngine {
         let first_key = *keys.start();
         Self {
             first_key,
+            resonance: Resonance::new(keys.clone().map(&params), fs),
             notes: keys
                 .map(|k| {
                     let p = params(k);
@@ -204,7 +208,9 @@ impl ModalEngine {
 impl Engine for ModalEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+        if let Some(i) = index.filter(|&i| i < self.notes.len()) {
+            let note = &mut self.notes[i];
+            self.resonance.key(i, true);
             note.damp(|d| d.key(true));
             note.strike(velocity);
         }
@@ -212,22 +218,24 @@ impl Engine for ModalEngine {
 
     fn note_off(&mut self, key: u8) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+        if let Some(i) = index.filter(|&i| i < self.notes.len()) {
+            let note = &mut self.notes[i];
+            self.resonance.key(i, false);
             note.damp(|d| d.key(false));
         }
     }
 
     fn pedal(&mut self, position: f64) {
+        self.resonance.pedal(position);
         for note in &mut self.notes {
             note.damp(|d| d.pedal(position));
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        left.fill(0.0);
-        for s in &mut self.notes {
-            s.process_add(left);
-        }
+        let notes = &mut self.notes;
+        self.resonance
+            .process(left, |i, part| notes[i].process_add(part));
         if let Some((middle, widener)) = &mut self.soundboard {
             middle.process(left);
             widener.process(left, right);

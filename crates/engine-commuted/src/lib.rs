@@ -7,7 +7,7 @@ mod excitation;
 
 use design::LoopDesign;
 use excitation::Excitation;
-use piano_core::{Damper, Engine, NoteParams, Soundboard, Widener, FIRST_KEY, LAST_KEY};
+use piano_core::{Damper, Engine, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -203,10 +203,10 @@ impl WaveguideNote {
         self.settled = (-self.damper.rate() / self.f0).exp();
     }
 
-    /// Adds the bridge force, in newtons, to `out`.
-    pub fn process_add(&mut self, out: &mut [f32]) {
+    /// Adds the bridge force, in newtons, to `out`. Returns false if the note is silent.
+    pub fn process_add(&mut self, out: &mut [f32]) -> bool {
         if !self.active {
-            return;
+            return false;
         }
         for o in out.iter_mut() {
             let mut waves = self.loops.returning();
@@ -233,12 +233,14 @@ impl WaveguideNote {
         if self.quiet > self.enough && self.excitation.finished() {
             self.active = false;
         }
+        true
     }
 }
 
 pub struct CommutedEngine {
     first_key: u8,
     notes: Vec<WaveguideNote>,
+    resonance: Resonance,
     widener: Option<Widener>,
 }
 
@@ -282,6 +284,7 @@ impl CommutedEngine {
         notes.sort_by_key(|(key, _)| *key);
         Self {
             first_key,
+            resonance: Resonance::new(params.iter().copied(), fs),
             notes: notes.into_iter().map(|(_, s)| s).collect(),
             widener: soundboard.map(Widener::new),
         }
@@ -291,7 +294,9 @@ impl CommutedEngine {
 impl Engine for CommutedEngine {
     fn note_on(&mut self, key: u8, velocity: f64) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+        if let Some(i) = index.filter(|&i| i < self.notes.len()) {
+            let note = &mut self.notes[i];
+            self.resonance.key(i, true);
             note.damp(|d| d.key(true));
             note.strike(velocity);
         }
@@ -299,26 +304,62 @@ impl Engine for CommutedEngine {
 
     fn note_off(&mut self, key: u8) {
         let index = key.checked_sub(self.first_key).map(usize::from);
-        if let Some(note) = index.and_then(|i| self.notes.get_mut(i)) {
+        if let Some(i) = index.filter(|&i| i < self.notes.len()) {
+            let note = &mut self.notes[i];
+            self.resonance.key(i, false);
             note.damp(|d| d.key(false));
         }
     }
 
     fn pedal(&mut self, position: f64) {
+        self.resonance.pedal(position);
         for note in &mut self.notes {
             note.damp(|d| d.pedal(position));
         }
     }
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        left.fill(0.0);
-        for s in &mut self.notes {
-            s.process_add(left);
-        }
+        let notes = &mut self.notes;
+        self.resonance
+            .process(left, |i, part| notes[i].process_add(part));
         if let Some(widener) = &mut self.widener {
             widener.process(left, right);
         } else {
             right.copy_from_slice(left);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KEY: u8 = 48;
+
+    /// Strikes the key at the start of the given blocks.
+    fn play(strikes: &[usize]) -> Vec<f32> {
+        let fs = 48_000.0;
+        let soundboard = Soundboard::synthetic(fs);
+        let mut engine =
+            CommutedEngine::with_params(fs, KEY..=KEY, NoteParams::for_key, Some(&soundboard));
+        let mut out = Vec::new();
+        for block in 0..200 {
+            if strikes.contains(&block) {
+                engine.note_on(KEY, 0.5);
+            }
+            let (mut left, mut right) = ([0.0; 128], [0.0; 128]);
+            engine.process(&mut left, &mut right);
+            out.extend(left);
+        }
+        out
+    }
+
+    #[test]
+    fn a_strike_does_not_cut_off_the_last() {
+        let (first, second, both) = (play(&[0]), play(&[40]), play(&[0, 40]));
+        let peak = both.iter().fold(0f32, |m, x| m.max(x.abs()));
+        for ((a, b), sum) in first.iter().zip(&second).zip(&both) {
+            assert!((a + b - sum).abs() < 1e-3 * peak, "{a} and {b} give {sum}");
         }
     }
 }

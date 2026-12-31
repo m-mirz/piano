@@ -35,6 +35,11 @@ impl Damper {
         self.pedal = position.clamp(0.0, 1.0);
     }
 
+    /// Whether it is at least partly off the strings.
+    pub fn lifted(&self) -> bool {
+        self.key_down || self.pedal > 0.0 || self.full == 0.0
+    }
+
     /// Decay that the damper adds now, in 1/s.
     pub fn rate(&self) -> f64 {
         if self.key_down {

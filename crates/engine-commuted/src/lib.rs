@@ -7,7 +7,9 @@ mod excitation;
 
 use design::LoopDesign;
 use excitation::Excitation;
-use piano_core::{Damper, Engine, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY};
+use piano_core::{
+    Damper, Engine, Noises, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
+};
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -241,6 +243,7 @@ pub struct CommutedEngine {
     first_key: u8,
     notes: Vec<WaveguideNote>,
     resonance: Resonance,
+    noises: Option<Noises>,
     widener: Option<Widener>,
 }
 
@@ -284,8 +287,9 @@ impl CommutedEngine {
         notes.sort_by_key(|(key, _)| *key);
         Self {
             first_key,
-            resonance: Resonance::new(params.iter().copied(), fs),
+            resonance: Resonance::new(params.iter().copied(), fs, soundboard),
             notes: notes.into_iter().map(|(_, s)| s).collect(),
+            noises: soundboard.map(|s| Noises::new(fs, s, true)),
             widener: soundboard.map(Widener::new),
         }
     }
@@ -299,6 +303,9 @@ impl Engine for CommutedEngine {
             self.resonance.key(i, true);
             note.damp(|d| d.key(true));
             note.strike(velocity);
+            if let Some(noises) = &mut self.noises {
+                noises.note_on(key, velocity);
+            }
         }
     }
 
@@ -308,10 +315,16 @@ impl Engine for CommutedEngine {
             let note = &mut self.notes[i];
             self.resonance.key(i, false);
             note.damp(|d| d.key(false));
+            if let Some(noises) = &mut self.noises {
+                noises.note_off(key);
+            }
         }
     }
 
     fn pedal(&mut self, position: f64) {
+        if self.noises.as_mut().is_some_and(|n| n.pedal(position)) {
+            self.resonance.lift();
+        }
         self.resonance.pedal(position);
         for note in &mut self.notes {
             note.damp(|d| d.pedal(position));
@@ -321,7 +334,9 @@ impl Engine for CommutedEngine {
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         let notes = &mut self.notes;
         self.resonance
-            .process(left, |i, part| notes[i].process_add(part));
+            .process(left, self.noises.as_mut(), |i, part| {
+                notes[i].process_add(part)
+            });
         if let Some(widener) = &mut self.widener {
             widener.process(left, right);
         } else {
@@ -342,6 +357,8 @@ mod tests {
         let soundboard = Soundboard::synthetic(fs);
         let mut engine =
             CommutedEngine::with_params(fs, KEY..=KEY, NoteParams::for_key, Some(&soundboard));
+        // They differ each time.
+        engine.noises = None;
         let mut out = Vec::new();
         for block in 0..200 {
             if strikes.contains(&block) {

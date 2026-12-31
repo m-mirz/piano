@@ -10,7 +10,7 @@ use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
 use limiter::Limiter;
 use message::{Message, Queue};
-use piano_core::{Engine, FIRST_KEY, LAST_KEY};
+use piano_core::{Engine, FIRST_KEY, FULL_SCALE, LAST_KEY};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver};
 use std::sync::Arc;
@@ -22,7 +22,7 @@ const BLOCK: usize = 128;
 const DEFAULT_BUFFER: f64 = 4e3 * BLOCK as f64 / RATE as f64;
 const NAMES: [&str; 2] = ["modal", "commuted"];
 /// Bridge force in newtons to full scale at 0 dB.
-const OUTPUT_GAIN: f32 = 1.0 / 60.0;
+const OUTPUT_GAIN: f32 = 1.0 / FULL_SCALE as f32;
 /// Blocks for which an engine that is no longer played fades: 10 seconds.
 const FADE: u32 = 10 * RATE / BLOCK as u32;
 

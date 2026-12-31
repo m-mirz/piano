@@ -69,6 +69,11 @@ impl Soundboard {
         }
     }
 
+    /// Gain at `f` Hz, on average over its modes and both channels.
+    pub fn gain(&self, f: f64) -> f64 {
+        self.level * gain(f)
+    }
+
     /// Gain for a note that makes it as loud as it would be if the soundboard had the measured gain
     /// at each partial. A mode that happens to lie on a partial makes the note stand out otherwise;
     /// technicians voice such notes to be even.

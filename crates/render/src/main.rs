@@ -9,7 +9,8 @@ mod wav;
 use engine_commuted::CommutedEngine;
 use engine_modal::ModalEngine;
 use piano_core::{
-    hammer_speed, Engine, HammerParams, NoteParams, Soundboard, Strike, FIRST_KEY, LAST_KEY,
+    hammer_speed, Engine, HammerParams, NoteParams, Soundboard, Strike, FIRST_KEY, FULL_SCALE,
+    LAST_KEY,
 };
 use std::f64::consts::TAU;
 use std::fs::File;
@@ -19,7 +20,7 @@ use std::time::Instant;
 const FS: u32 = 48_000;
 const BLOCK: usize = 128;
 /// Bridge force in newtons to full scale. Fixed, so engines stay comparable.
-const OUTPUT_GAIN: f32 = 1.0 / 60.0;
+const OUTPUT_GAIN: f32 = 1.0 / FULL_SCALE as f32;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();

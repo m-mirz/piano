@@ -2,3 +2,4 @@ target/
 .venv/
 out/
 __pycache__/
+data/reference/

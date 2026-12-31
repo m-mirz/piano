@@ -6,17 +6,32 @@ use std::f64::consts::TAU;
 pub struct UnisonMode {
     /// Growth (negative) and frequency offset from the partial, in rad/s.
     pub rate: Complex,
-    /// Share in the force on the bridge when all strings are struck alike. Sums to the string count.
+    /// Share in the force on the bridge when all strings are struck alike.
     pub weight: Complex,
 }
 
-/// Modes of partial `n` of all strings of a note, coupled by a bridge that gives way.
+/// Modes of partial `n` of all strings of a note: those of [`coupled_modes`], then the motion
+/// parallel to the soundboard, if any.
+pub fn unison_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
+    let mut modes = coupled_modes(p, n);
+    if p.sideways > 0.0 {
+        let offset = TAU * p.partial(n) * (p.sideways_ratio() - 1.0);
+        modes.push(UnisonMode {
+            rate: Complex::new(-p.decay(p.partial(n)), offset),
+            weight: Complex::new(p.sideways, 0.0),
+        });
+    }
+    modes
+}
+
+/// Modes of the strings' motion towards the soundboard, coupled by a bridge that gives way. Their
+/// weights sum to the string count.
 ///
 /// With `a_i` the partial's amplitude on string `i`, which is detuned by `d_i`, the bridge takes
 /// `a_i' = (j d_i - loss) a_i - g * sum(a)`. The answer of `sum(a)` to equal strikes is
 /// `S / (1 + g S)` with `S = sum(1 / (s - j d_i + loss))`; its poles and residues are the modes.
 /// Moving together, the strings lose energy fast; moving against each other, slowly.
-pub fn unison_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
+fn coupled_modes(p: &NoteParams, n: f64) -> Vec<UnisonMode> {
     let loss = p.decay(p.partial(n));
     let g = p.bridge_rate(n);
     let count = usize::from(p.strings);
@@ -85,7 +100,7 @@ mod tests {
             let p = NoteParams::for_key(key);
             let count = usize::from(p.strings);
             for n in [1.0, 4.0] {
-                let modes = unison_modes(&p, n);
+                let modes = coupled_modes(&p, n);
                 let total = modes.iter().fold(Complex::default(), |s, m| s + m.weight);
                 assert!((total - Complex::new(count as f64, 0.0)).abs() < 1e-8);
                 assert!(modes.iter().all(|m| m.rate.re < 0.0), "key {key}");

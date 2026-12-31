@@ -1,3 +1,4 @@
+use crate::random::Random;
 use crate::{fft, Complex};
 use std::f64::consts::{PI, TAU};
 
@@ -11,7 +12,7 @@ const LENGTH: f64 = 1.0;
 /// modes and less again at high frequencies. The levels here are plausible, not measured.
 pub fn synthetic_soundboard(fs: f64) -> Vec<f64> {
     let count = (LENGTH * fs) as usize;
-    let mut random = Random(1);
+    let mut random = Random::new(1);
     let mut out = vec![0.0; count];
     let mut f = 55.0;
     while f < 0.45 * fs {
@@ -53,18 +54,4 @@ fn mean_gain(response: &[f64], fs: f64) -> f64 {
     let bin = |f: f64| (f / fs * n as f64) as usize;
     let band = &x[bin(200.0)..bin(2000.0)];
     (band.iter().map(|c| c.abs().powi(2)).sum::<f64>() / band.len() as f64).sqrt()
-}
-
-/// SplitMix64, for the same soundboard on every run.
-struct Random(u64);
-
-impl Random {
-    /// Uniform in 0..1.
-    fn next(&mut self) -> f64 {
-        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-        ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64
-    }
 }

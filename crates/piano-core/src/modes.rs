@@ -24,7 +24,7 @@ pub fn residual_force(p: &NoteParams, count: usize) -> f64 {
 }
 
 /// One step in time of every mode of a note's strings, as exactly discretised damped resonators:
-/// for each partial, one mode per string. The imaginary part of a mode's state is its force on the
+/// for each partial, one mode per string and one for motion parallel to the soundboard. The imaginary part of a mode's state is its force on the
 /// bridge, in newtons.
 pub struct ModeStep {
     // Rotation (cos, sin, already scaled by decay) and input gain per mode.
@@ -37,7 +37,7 @@ pub struct ModeStep {
 impl ModeStep {
     /// Covers `count` partials.
     pub fn new(p: &NoteParams, count: usize, dt: f64) -> Self {
-        let modes = count * usize::from(p.strings);
+        let modes = count * (usize::from(p.strings) + 1);
         let mut s = Self {
             cos: Vec::with_capacity(modes),
             sin: Vec::with_capacity(modes),
@@ -97,7 +97,8 @@ fn contact_steps(key: u8) -> usize {
     match key {
         ..=52 => 4,
         53..=78 => 8,
-        79.. => 32,
+        79..=104 => 32,
+        105.. => 128,
     }
 }
 
@@ -125,7 +126,9 @@ impl Contact {
             compliance: (1..=count)
                 .flat_map(|n| {
                     let shape = p.shape_at_hammer(n as f64) / f64::from(p.strings);
+                    // The hammer does not feel the motion parallel to the soundboard.
                     std::iter::repeat_n(shape * mode_displacement(p, n), p.strings.into())
+                        .chain((p.sideways > 0.0).then_some(0.0))
                 })
                 .collect(),
             steps,

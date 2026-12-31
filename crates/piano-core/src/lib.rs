@@ -5,6 +5,7 @@ mod hammer;
 mod modes;
 mod params;
 mod pulse;
+mod random;
 mod soundboard;
 mod unison;
 pub use convolver::Convolver;

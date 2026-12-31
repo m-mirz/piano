@@ -233,7 +233,7 @@ mod tests {
             let p = NoteParams::for_key(key).single_string();
             for velocity in [0.0, 0.2, 0.5, 0.8, 1.0] {
                 let coarse = strike(key, velocity).amplitudes;
-                let fine = strike_with(p, velocity, Contact::with_steps(&p, FS, 512)).amplitudes;
+                let fine = strike_with(p, velocity, Contact::with_steps(&p, FS, 1024)).amplitudes;
                 let norm: f64 = fine.iter().map(|a| a * a).sum();
                 let error: f64 = coarse.iter().zip(&fine).map(|(a, b)| (a - b).powi(2)).sum();
                 let error = (error / norm).sqrt();

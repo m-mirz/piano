@@ -90,6 +90,8 @@ impl StringLoop {
 /// The strings of a note, one loop each, joined at the bridge.
 pub struct WaveguideNote {
     loops: Vec<StringLoop>,
+    /// Motion parallel to the soundboard, which the bridge does not take part in, and its level.
+    sideways: Option<(StringLoop, f64)>,
     /// Waves coming back to the bridge in this sample.
     waves: Vec<f64>,
     /// Share of the sum of all waves that the bridge takes from each.
@@ -102,23 +104,25 @@ impl WaveguideNote {
     pub fn new(params: NoteParams, fs: f64, soundboard: Option<&[f64]>) -> Self {
         let design = LoopDesign::new(&params, fs);
         let count = usize::from(params.strings);
-        let loops: Vec<StringLoop> = (0..count)
-            .map(|i| {
-                let mut p = params;
-                p.f0 *= params.detune_ratio(i);
-                StringLoop::new(if count == 1 {
-                    design.clone()
-                } else {
-                    design.retuned(&p, fs)
-                })
+        let tuned = |ratio: f64| {
+            let mut p = params;
+            p.f0 *= ratio;
+            StringLoop::new(if ratio == 1.0 {
+                design.clone()
+            } else {
+                design.retuned(&p, fs)
             })
-            .collect();
+        };
+        let loops: Vec<StringLoop> = (0..count).map(|i| tuned(params.detune_ratio(i))).collect();
+        let sideways =
+            (params.sideways > 0.0).then(|| (tuned(params.sideways_ratio()), params.sideways));
         // Waves that move together lose `count` shares each time they meet the bridge.
         let count = count as f64;
         let coupling = (1.0 - (-count * params.bridge_loss / params.f0).exp()) / count;
         Self {
             waves: vec![0.0; loops.len()],
             loops,
+            sideways,
             coupling,
             excitation: Excitation::new(&params, fs, soundboard),
             active: false,
@@ -141,10 +145,16 @@ impl WaveguideNote {
                 *wave = string.returning();
                 sum += *wave;
             }
-            let shared = self.excitation.tick() - self.coupling * sum;
+            let strike = self.excitation.tick();
+            let shared = strike - self.coupling * sum;
             for (wave, string) in self.waves.iter().zip(&mut self.loops) {
                 string.send(wave + shared);
                 sum += shared;
+            }
+            if let Some((string, level)) = &mut self.sideways {
+                let wave = string.returning() + *level * strike;
+                string.send(wave);
+                sum += wave;
             }
             *o += sum as f32;
         }

@@ -8,7 +8,7 @@ use piano_core::{
 };
 use std::f64::consts::{PI, TAU};
 
-const POLE_PAIRS: usize = 16;
+const POLE_PAIRS: usize = 24;
 /// Numerators of all sections, then the direct path.
 const WEIGHTS: usize = 2 * POLE_PAIRS + 1;
 /// Velocities from 0 to 1 that the filter is fitted at.

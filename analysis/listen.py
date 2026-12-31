@@ -10,9 +10,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+import soundfile
 from scipy.io import wavfile
 
+from fetch_reference import OUT as REFERENCE
+from fetch_reference import SAMPLED
 from notes import ENGINES, build, render
+from reference import from_onset, key_of
 
 OUT = Path("out/listen")
 SECONDS = 6
@@ -44,6 +48,28 @@ def clip(notes, engine):
     return fs, out
 
 
+def recorded(notes):
+    """The same notes from the Salamander Grand. A key between two samples plays the nearest one
+    faster or slower, as samplers do."""
+    out = None
+    for key, velocity, start in notes:
+        name = min(SAMPLED, key=lambda n: abs(key_of(n) - key))
+        layers = [int(f.stem.split("v")[1]) for f in (REFERENCE / "salamander").glob(f"{name}v*.flac")]
+        layer = min(layers, key=lambda n: abs(n - 16 * velocity))
+        x, fs = soundfile.read(REFERENCE / "salamander" / f"{name}v{layer}.flac")
+        x = from_onset(x[:, 0], fs)
+        speed = 2 ** ((key - key_of(name)) / 12)
+        out = np.zeros(SECONDS * fs) if out is None else out
+        at = int(start * fs)
+        t = np.arange(len(out) - at) * speed
+        # Level by velocity where the wanted layer was not downloaded.
+        gain = 20 ** (velocity - layer / 16)
+        out[at:] += gain * np.interp(t, np.arange(len(x)), x, right=0)
+    fade = fs // 2
+    out[-fade:] *= np.linspace(1, 0, fade)
+    return fs, out
+
+
 def encode(fs, x):
     file = io.BytesIO()
     wavfile.write(file, fs, np.round(x * 32767).astype(np.int16))
@@ -56,11 +82,13 @@ def main():
     with ThreadPoolExecutor(6) as pool:
         jobs = [(name, [pool.submit(clip, notes, engine) for engine in ENGINES]) for name, notes in CLIPS]
         clips = []
-        for name, pair in jobs:
+        for (name, pair), (_, notes) in zip(jobs, CLIPS):
             (fs, a), (_, b) = (job.result() for job in pair)
             b *= np.sqrt(np.mean(a**2) / np.mean(b**2))  # equal loudness
-            gain = 0.7 / max(np.abs(a).max(), np.abs(b).max())
-            clips.append({"name": name, "audio": [encode(fs, a * gain), encode(fs, b * gain)]})
+            real_fs, real = recorded(notes)
+            real *= np.sqrt(np.mean(a**2) / np.mean(real**2))
+            gain = 0.7 / max(np.abs(a).max(), np.abs(b).max(), np.abs(real).max())
+            clips.append({"name": name, "audio": [encode(fs, a * gain), encode(fs, b * gain)], "real": encode(real_fs, real * gain)})
     page = PAGE.replace("ENGINES", json.dumps(list(ENGINES))).replace("CLIPS", json.dumps(clips))
     (OUT / "index.html").write_text(page)
     print(f"Open {(OUT / 'index.html').resolve()}")
@@ -82,6 +110,9 @@ PAGE = """<!DOCTYPE html>
 <h1>Blind test of the two engines</h1>
 <p>A and B are the two engines, in an order drawn anew for each clip. X repeats one of them.
 First say which one X is, as often as you like. Then say which you prefer. Use headphones.</p>
+<p>The recording is a real piano, the Salamander Grand (Yamaha C5) by Alexander Holm,
+<a href="https://creativecommons.org/licenses/by/3.0/">CC BY 3.0</a>, adapted: mono, levelled and cut, and in
+chords and phrases some notes are shifted by a semitone.</p>
 <main></main>
 <p><button id="reveal">Show results</button> <button id="stop">Stop sound</button></p>
 <output id="results"></output>
@@ -100,6 +131,7 @@ for (const c of clips) {
   add(s, "button", "Play A", () => play(c.audio[c.first]));
   add(s, "button", "Play B", () => play(c.audio[1 - c.first]));
   add(s, "button", "Play X", () => play(c.audio[c.x]));
+  add(s, "button", "Play recording", () => play(c.real));
   const said = document.createElement("output");
   const guess = side => () => {
     c.trials++;

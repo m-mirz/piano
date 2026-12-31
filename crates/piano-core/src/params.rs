@@ -1,18 +1,15 @@
 //! Physical parameters per note.
 //!
-//! The hammers are a published fit to one grand piano. The rest are plausible starting
-//! values that follow the general shape of published piano data. All are to be refitted
-//! against recordings before the engines are judged.
+//! Tuning, inharmonicity and decay are smooth curves through 30 notes of a Yamaha C5, the Salamander
+//! Grand by Alexander Holm, measured by analysis/reference.py. The hammers are a published fit to
+//! another grand. The rest are plausible values that follow published piano data.
 
+use crate::random::Random;
 use crate::HammerParams;
 use std::f64::consts::PI;
 
 pub const FIRST_KEY: u8 = 21;
 pub const LAST_KEY: u8 = 108;
-
-/// Part of a low partial's early decay that goes through the bridge. The rest is lost in the string
-/// and sets how slowly the note decays later.
-const BRIDGE_SHARE: f64 = 0.75;
 
 #[derive(Clone, Copy, Debug)]
 pub struct NoteParams {
@@ -27,10 +24,13 @@ pub struct NoteParams {
     /// Distance of the hammer from the end that is not on the bridge, as a fraction of string length.
     pub strike: f64,
     pub strings: u8,
-    /// From the lowest to the highest string of the note, in cents.
-    pub detune: f64,
+    /// Tuning of each string relative to the note's, in cents. The last is for motion sideways.
+    pub detune: [f64; 4],
     /// Decay in 1/s that the bridge adds to the first partial for each string that moves along.
     pub bridge_loss: f64,
+    /// Force on the bridge from motion of the strings parallel to the soundboard, relative to that of
+    /// one string's motion towards it. This motion does not lose energy to the bridge, so it lasts.
+    pub sideways: f64,
     /// Mass of one string, in kg.
     pub string_mass: f64,
     pub hammer: HammerParams,
@@ -48,38 +48,65 @@ impl NoteParams {
         );
         let m = f64::from(key);
         // Bass strings (wound) and treble strings each follow an exponential.
-        let b = (-0.0847 * m - 5.82).exp() + (0.0926 * m - 13.64).exp();
-        // Equal temperament for the sounding first partial; no stretch tuning yet.
-        let pitch = 440.0 * 2f64.powf((m - 69.0) / 12.0);
-        // Decay in 1/s of low partials while the strings move together, as they do at first.
-        let loss = interp_log(
+        let b = (-0.1016 * m - 6.340).exp() + (0.0917 * m - 13.692).exp();
+        // Pianos are tuned wider than equal temperament, as their partials are too wide.
+        let stretch = interp(
             m,
             &[
-                (21.0, 0.15),
-                (36.0, 0.25),
-                (60.0, 1.1),
-                (96.0, 9.2),
-                (108.0, 18.0),
+                (21.0, -15.0),
+                (36.0, -6.5),
+                (48.0, -4.0),
+                (69.0, 0.0),
+                (81.0, 5.5),
+                (90.0, 12.0),
+                (96.0, 20.0),
+                (108.0, 45.0),
             ],
         );
+        let pitch = 440.0 * 2f64.powf((m - 69.0 + stretch / 100.0) / 12.0);
+        // Decay in 1/s of low partials while the strings move together, as they do at first.
+        let early = interp_log(
+            m,
+            &[
+                (21.0, 0.45),
+                (36.0, 1.0),
+                (47.0, 1.1),
+                (55.0, 1.4),
+                (60.0, 2.1),
+                (72.0, 3.8),
+                (84.0, 9.0),
+                (96.0, 20.0),
+                (108.0, 36.0),
+            ],
+        );
+        // And later, when what is left moves the bridge little.
+        let late = interp_log(
+            m,
+            &[
+                (21.0, 0.17),
+                (36.0, 0.13),
+                (48.0, 0.18),
+                (60.0, 0.33),
+                (72.0, 0.55),
+                (84.0, 1.1),
+                (108.0, 1.8),
+            ],
+        );
+        let strings = string_count(key);
         Self {
             key,
             f0: pitch / (1.0 + b).sqrt(),
             b,
-            loss_const: (1.0 - BRIDGE_SHARE) * loss,
-            loss_quad: interp_log(
-                m,
-                &[
-                    (21.0, 1.2e-7),
-                    (60.0, 1.0e-7),
-                    (96.0, 5.8e-7),
-                    (108.0, 8.0e-7),
-                ],
-            ),
+            loss_const: late,
+            loss_quad: interp_log(m, &[(21.0, 1.2e-7), (45.0, 5.0e-8), (108.0, 6.0e-8)]),
             strike: interp_log(m, &[(21.0, 0.122), (60.0, 0.118), (108.0, 0.07)]),
-            strings: string_count(key),
-            detune: 0.8,
-            bridge_loss: BRIDGE_SHARE * loss / f64::from(string_count(key)),
+            strings,
+            detune: detune(key, strings),
+            bridge_loss: (early - late) / f64::from(strings),
+            sideways: match strings {
+                1 => 0.25,
+                n => 0.1 * f64::from(n),
+            },
             string_mass: interp_log(
                 m,
                 &[
@@ -101,6 +128,8 @@ impl NoteParams {
         Self {
             strings: 1,
             bridge_loss: 0.0,
+            detune: [0.0; 4],
+            sideways: 0.0,
             ..self
         }
     }
@@ -113,13 +142,12 @@ impl NoteParams {
 
     /// Frequency of string `i` relative to the note's.
     pub fn detune_ratio(&self, i: usize) -> f64 {
-        // Uneven, as evenly spaced strings beat too regularly.
-        let place = match self.strings {
-            1 => 0.0,
-            2 => [-0.5, 0.5][i],
-            _ => [-0.55, 0.1, 0.45][i],
-        };
-        2f64.powf(self.detune * place / 1200.0)
+        2f64.powf(self.detune[i] / 1200.0)
+    }
+
+    /// The same for the motion parallel to the soundboard.
+    pub fn sideways_ratio(&self) -> f64 {
+        2f64.powf(self.detune[3] / 1200.0)
     }
 
     /// Decay in 1/s that the bridge adds to partial `n` for each string that moves along. The
@@ -170,6 +198,24 @@ fn hammer(key: u8) -> HammerParams {
     }
 }
 
+/// No two notes of a piano are detuned alike; with one pattern for all, chords beat too regularly.
+fn detune(key: u8, strings: u8) -> [f64; 4] {
+    let mut random = Random::new(u64::from(key));
+    // Lowest to highest string, in cents.
+    let spread = 0.35 * (1.2f64 / 0.35).powf(random.next());
+    let middle = 0.8 * random.next() + 0.1;
+    let sideways = 0.6 * random.next() - 0.3;
+    match strings {
+        1 => [0.0, 0.0, 0.0, sideways],
+        2 => [-0.5 * spread, 0.5 * spread, 0.0, sideways],
+        _ => {
+            let mean = (1.0 + middle) / 3.0;
+            let [a, b, c] = [0.0, middle, 1.0].map(|x| spread * (x - mean));
+            [a, b, c, sideways]
+        }
+    }
+}
+
 /// Strings per note, with breaks where many grand pianos have them.
 fn string_count(key: u8) -> u8 {
     match key {
@@ -177,6 +223,13 @@ fn string_count(key: u8) -> u8 {
         31..=42 => 2,
         43.. => 3,
     }
+}
+
+/// Piecewise linear interpolation.
+fn interp(x: f64, pts: &[(f64, f64)]) -> f64 {
+    let i = pts[1..pts.len() - 1].iter().take_while(|p| p.0 < x).count();
+    let ((x0, y0), (x1, y1)) = (pts[i], pts[i + 1]);
+    y0 + (y1 - y0) * (x - x0) / (x1 - x0)
 }
 
 /// Piecewise interpolation, linear in x and logarithmic in y.

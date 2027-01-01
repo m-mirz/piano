@@ -8,7 +8,7 @@ mod excitation;
 use design::LoopDesign;
 use excitation::Excitation;
 use piano_core::{
-    Damper, Engine, Noises, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
+    Damper, Engine, Mix, Noises, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -328,6 +328,13 @@ impl Engine for CommutedEngine {
         self.resonance.pedal(position);
         for note in &mut self.notes {
             note.damp(|d| d.pedal(position));
+        }
+    }
+
+    fn mix(&mut self, mix: Mix) {
+        self.resonance.mix(mix);
+        if let Some(noises) = &mut self.noises {
+            noises.mix(mix);
         }
     }
 

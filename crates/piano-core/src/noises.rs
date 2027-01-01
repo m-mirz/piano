@@ -1,5 +1,5 @@
 use crate::random::Random;
-use crate::{convolve, hammer_speed, inverse_real, Complex, Soundboard, FULL_SCALE};
+use crate::{convolve, hammer_speed, inverse_real, Complex, Mix, Soundboard, FULL_SCALE};
 use std::f64::consts::PI;
 
 /// Centres in Hz of the bands, an octave each, for which the levels below are given.
@@ -91,6 +91,7 @@ pub struct Noises {
     pedal_down: bool,
     /// Number of recent strikes, each fading over [`CROWD`].
     crowd: f64,
+    mix: Mix,
     fs: f64,
     random: Random,
 }
@@ -118,9 +119,14 @@ impl Noises {
             struck: [0.0; 128],
             pedal_down: false,
             crowd: 0.0,
+            mix: Mix::default(),
             fs,
             random,
         }
+    }
+
+    pub fn mix(&mut self, mix: Mix) {
+        self.mix = mix;
     }
 
     pub fn note_on(&mut self, key: u8, velocity: f64) {
@@ -148,19 +154,19 @@ impl Noises {
         // Apart, so that a foot that rests in the middle makes no noise.
         if !self.pedal_down && position > 0.6 {
             self.pedal_down = true;
-            self.start(2, 1.0);
+            self.start(2, self.mix.pedal);
             return true;
         }
         if self.pedal_down && position < 0.4 {
             self.pedal_down = false;
-            self.start(3, 1.0);
+            self.start(3, self.mix.pedal);
         }
         false
     }
 
     /// Gain of a key's noise after the recent strikes.
     fn share(&self) -> f64 {
-        1.0 / (1.0 + self.crowd).sqrt()
+        self.mix.keys / (1.0 + self.crowd).sqrt()
     }
 
     fn start(&mut self, kind: usize, gain: f64) {
@@ -302,6 +308,27 @@ mod tests {
             n.process_add(&mut [0.0; 128]);
         }
         assert!(n.share() > 0.99, "a pause restores the knock");
+    }
+
+    #[test]
+    fn mix_sets_the_level_of_keys_and_pedal_apart() {
+        let soundboard = Soundboard::synthetic(FS);
+        let levels = |mix| {
+            let mut n = Noises::new(FS, &soundboard, false);
+            n.mix(mix);
+            n.note_on(60, 1.0);
+            let keys = energy(&mut n);
+            n.pedal(1.0);
+            (keys, energy(&mut n))
+        };
+        let (keys, pedal) = levels(Mix::default());
+        let (quiet, loud) = levels(Mix {
+            keys: 0.1,
+            pedal: 2.0,
+            ..Mix::default()
+        });
+        assert!((keys - quiet - 20.0).abs() < 0.01);
+        assert!((loud - pedal - 6.02).abs() < 0.01);
     }
 
     #[test]

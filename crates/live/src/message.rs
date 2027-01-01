@@ -1,4 +1,5 @@
 //! What the player does, on its way to the audio thread.
+use crate::settings::Setting;
 use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -9,16 +10,8 @@ pub enum Message {
     Off(u8),
     /// Controller value, 0..=127.
     Pedal(u8),
-    /// Plays the other engine.
-    Switch,
-    /// Steps of 2 dB.
-    Louder,
-    Softer,
-    /// Opens the next room, or none after the last.
-    Room,
-    /// Steps of 2 dB in what the room adds.
-    MoreRoom,
-    LessRoom,
+    /// A setting and its new value, in tenths of its unit.
+    Set(Setting, i16),
 }
 
 impl Message {
@@ -27,12 +20,10 @@ impl Message {
             Self::On(key, velocity) => (0, key, velocity),
             Self::Off(key) => (1, key, 0),
             Self::Pedal(value) => (2, value, 0),
-            Self::Switch => (3, 0, 0),
-            Self::Louder => (4, 0, 0),
-            Self::Softer => (5, 0, 0),
-            Self::Room => (6, 0, 0),
-            Self::MoreRoom => (7, 0, 0),
-            Self::LessRoom => (8, 0, 0),
+            Self::Set(setting, value) => {
+                let [a, b] = value.to_be_bytes();
+                return u32::from_be_bytes([setting as u8, 3, a, b]);
+            }
         };
         u32::from_be_bytes([0, kind, a, b])
     }
@@ -42,12 +33,10 @@ impl Message {
             [_, 0, key, velocity] => Self::On(key, velocity),
             [_, 1, key, _] => Self::Off(key),
             [_, 2, value, _] => Self::Pedal(value),
-            [_, 3, ..] => Self::Switch,
-            [_, 4, ..] => Self::Louder,
-            [_, 5, ..] => Self::Softer,
-            [_, 6, ..] => Self::Room,
-            [_, 7, ..] => Self::MoreRoom,
-            _ => Self::LessRoom,
+            [setting, _, a, b] => Self::Set(
+                Setting::ALL[usize::from(setting)],
+                i16::from_be_bytes([a, b]),
+            ),
         }
     }
 }
@@ -105,12 +94,8 @@ mod tests {
             Message::On(60, 127),
             Message::Off(108),
             Message::Pedal(64),
-            Message::Switch,
-            Message::Louder,
-            Message::Softer,
-            Message::Room,
-            Message::MoreRoom,
-            Message::LessRoom,
+            Message::Set(Setting::Volume, -123),
+            Message::Set(Setting::Resonance, i16::MAX),
         ];
         let queue = Queue::new();
         std::thread::scope(|scope| {

@@ -1,5 +1,5 @@
 //! Test sound for measuring the latency with a microphone, see `analysis/latency.py`.
-use piano_core::Engine;
+use piano_core::{Engine, Mix};
 use std::f64::consts::PI;
 
 /// Must match `analysis/latency.py`. The sweep stands out from the noise of the key.
@@ -37,6 +37,8 @@ impl Engine for Chirp {
     fn note_off(&mut self, _key: u8) {}
 
     fn pedal(&mut self, _position: f64) {}
+
+    fn mix(&mut self, _mix: Mix) {}
 
     fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
         for (l, r) in left.iter_mut().zip(right) {

@@ -1,7 +1,7 @@
 use crate::noises::lift;
 use crate::random::Random;
 use crate::unison::coupled_modes;
-use crate::{Damper, Noises, NoteParams, Soundboard};
+use crate::{Damper, Mix, Noises, NoteParams, Soundboard};
 use std::f64::consts::TAU;
 
 /// Share of the bridge's motion at `f` Hz under one note that reaches the strings of another. At
@@ -91,14 +91,14 @@ impl Resonator {
     }
 
     /// Plucks the strings a little if their damper rests on them, as when it leaves.
-    fn lift(&mut self, random: &mut Random) {
+    fn lift(&mut self, gain: f32, random: &mut Random) {
         if self.damper.rate() == 0.0 {
             return;
         }
         for g in &mut self.groups {
             for (re, kick) in g.re.iter_mut().zip(&g.kick) {
                 // The bridge force is the imaginary part, so it does not jump.
-                *re += kick * (4.0 * random.next() - 2.0) as f32;
+                *re += gain * kick * (4.0 * random.next() - 2.0) as f32;
             }
         }
         self.sounding = true;
@@ -149,6 +149,7 @@ pub struct Resonance {
     /// What each note plays, and whether it plays at all.
     parts: Vec<([f32; CHUNK], bool)>,
     random: Random,
+    mix: Mix,
 }
 
 impl Resonance {
@@ -164,7 +165,13 @@ impl Resonance {
             parts: vec![([0.0; CHUNK], false); strings.len()],
             strings,
             random: Random::new(4),
+            mix: Mix::default(),
         }
+    }
+
+    /// What already rings is left alone.
+    pub fn mix(&mut self, mix: Mix) {
+        self.mix = mix;
     }
 
     pub fn key(&mut self, index: usize, down: bool) {
@@ -174,7 +181,7 @@ impl Resonance {
     /// Plucks the strings that the dampers are about to leave.
     pub fn lift(&mut self) {
         for s in &mut self.strings {
-            s.lift(&mut self.random);
+            s.lift(self.mix.pedal as f32, &mut self.random);
         }
     }
 
@@ -192,6 +199,7 @@ impl Resonance {
         mut noises: Option<&mut Noises>,
         mut play: impl FnMut(usize, &mut [f32]) -> bool,
     ) {
+        let gain = self.mix.resonance as f32;
         for out in out.chunks_mut(CHUNK) {
             let count = out.len();
             out.fill(0.0);
@@ -216,7 +224,7 @@ impl Resonance {
                 let mut drive = [0f32; CHUNK];
                 if driven {
                     for i in 0..CHUNK {
-                        drive[i] = all[i] - part[i];
+                        drive[i] = gain * (all[i] - part[i]);
                     }
                 }
                 s.process_add(&drive[..count], out, self.fs);

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Piano</title>
+<style>
+  :root { color-scheme: light dark; --ground: #f6f4ef; --card: #fff; --text: #1d1b18; --soft: #6b665e; --line: #ddd8ce; --mark: #8a3324; --on: #fff }
+  @media (prefers-color-scheme: dark) { :root { --ground: #161513; --card: #211f1c; --text: #ece8e1; --soft: #a39d93; --line: #3a3733; --mark: #e08a6d; --on: #161513 } }
+  * { box-sizing: border-box }
+  body { margin: 0 auto; max-width: 34rem; padding: 1rem 1rem 2rem; background: var(--ground); color: var(--text); font: 1rem/1.4 system-ui, sans-serif }
+  h1 { font-size: 1.25rem; margin: 0 }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 1rem; margin-bottom: 1rem }
+  #state { color: var(--soft); font-size: .875rem; text-align: right }
+  #state.lost { color: var(--mark); font-weight: 600 }
+  main { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 0 1rem }
+  .setting { padding: .875rem 0 }
+  .setting + .setting { border-top: 1px solid var(--line) }
+  .head { display: flex; align-items: center; gap: .5rem; width: 100%; padding: 0; min-height: 2rem }
+  .head label, .head span { flex: 1 }
+  output { font-variant-numeric: tabular-nums; color: var(--soft) }
+  button { font: inherit; font-size: .875rem; color: var(--mark); background: none; border: 1px solid var(--line); border-radius: .5rem; padding: .25rem .625rem }
+  button[hidden] { display: inline-block; visibility: hidden }
+  input[type=range] { width: 100%; height: 2.25rem; margin: 0; accent-color: var(--mark); touch-action: pan-y }
+  .choices { display: flex; border: 1px solid var(--line); border-radius: .5rem; overflow: hidden }
+  .choices label { flex: 1; text-align: center; padding: .625rem .25rem; cursor: pointer }
+  .choices label + label { border-left: 1px solid var(--line) }
+  .choices input { position: absolute; opacity: 0; pointer-events: none }
+  .choices label:has(:checked) { background: var(--mark); color: var(--on) }
+  .choices label:has(:focus-visible), button:focus-visible { outline: 2px solid var(--text); outline-offset: -2px }
+</style>
+<header><h1>Piano</h1><div id="state" role="status">Connecting …</div></header>
+<main></main>
+<script>
+const settings = /*SETTINGS*/;
+const query = "key=" + encodeURIComponent(new URLSearchParams(location.search).get("key"));
+const state = document.querySelector("#state");
+
+// One request at a time. While it runs, only the newest value of each setting waits.
+const waiting = new Map();
+let sending = false;
+async function send(name, value) {
+  waiting.set(name, value);
+  if (sending) return;
+  sending = true;
+  while (waiting.size) {
+    const [name, value] = waiting.entries().next().value;
+    waiting.delete(name);
+    // If it fails, the connection is lost, which the events show. They also bring back the true value.
+    try { await fetch(`/set?${query}&${name}=${value}`, { method: "POST" }) } catch { }
+  }
+  sending = false;
+}
+
+function element(kind, properties, ...children) {
+  const e = Object.assign(document.createElement(kind), properties);
+  e.append(...children);
+  return e;
+}
+
+for (const s of settings) {
+  const [least, most, step, initial] = s.range;
+  if (s.choices.length) {
+    const inputs = s.choices.map((_, i) => element("input", { type: "radio", name: s.name, onchange: () => send(s.name, i) }));
+    s.show = value => inputs[value].checked = true;
+    document.querySelector("main").append(element("div", { className: "setting", role: "radiogroup", ariaLabel: s.label },
+      element("div", { className: "head" }, element("span", {}, s.label)),
+      element("div", { className: "choices" }, ...inputs.map((input, i) => element("label", {}, input, s.choices[i])))));
+    continue;
+  }
+  const slider = element("input", { type: "range", id: s.name, min: least, max: most, step });
+  const text = element("output", {});
+  const reset = element("button", { type: "button", textContent: "Reset", hidden: true, ariaLabel: `Reset: ${s.label}` });
+  const write = value => {
+    const number = (value > 0 ? "+" : value < 0 ? "−" : "") + (Math.abs(value) / 10).toFixed(1);
+    text.textContent = slider.ariaValueText = `${number} ${s.unit}`.trim();
+    reset.hidden = value === initial;
+  };
+  let touched = -Infinity;
+  const change = value => { touched = performance.now(); write(value); send(s.name, value) };
+  slider.oninput = () => change(slider.valueAsNumber);
+  reset.onclick = () => { slider.value = initial; change(initial) };
+  // What comes back while the slider moves is already old.
+  s.show = value => {
+    const wait = touched + 400 - performance.now();
+    clearTimeout(s.later);
+    if (wait > 0) { s.later = setTimeout(() => s.show(value), wait); return }
+    slider.value = value;
+    write(value);
+  };
+  document.querySelector("main").append(element("div", { className: "setting" },
+    element("div", { className: "head" }, element("label", { htmlFor: s.name }, s.label), text, reset), slider));
+}
+
+const events = new EventSource(`/events?${query}`);
+events.onmessage = ({ data }) => {
+  const now = JSON.parse(data);
+  settings.forEach((s, i) => s.show(now.values[i]));
+  const engine = settings[0];
+  state.className = "";
+  state.textContent = now.values[0] !== now.engine
+    ? `Preparing the ${engine.choices[now.values[0]]} engine …`
+    : `${now.latency} ms delay, ${now.load} % load, ${now.dropouts} dropout${now.dropouts === 1 ? "" : "s"}`;
+};
+events.onerror = () => { state.className = "lost"; state.textContent = "No connection to the piano" };
+</script>
+</html>

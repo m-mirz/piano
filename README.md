@@ -36,6 +36,23 @@ The name of an ALSA sound device may follow. `aplay -l` lists the sound cards: w
 program plays straight to device 0 of card 2, and the sound leaves the computer a few milliseconds
 earlier. Other programs cannot use that card meanwhile.
 
+### Remote page
+
+With `--remote`, the settings can be changed while playing from a phone or another computer in the same
+network:
+
+```
+cargo run --release -p live -- --remote
+```
+
+Open the address that the program shows. The page has the engine, volume, touch, the room, the resonance
+of free strings, and the noises of keys and pedal. Several devices can show it at once. `--remote=9000`
+uses another port than 8080, which a firewall may have to let through. The terminal shows each new value,
+and when a page is opened or closed.
+
+The address contains a key that is new at each start, and without it nobody can see or change anything.
+The connection is not encrypted, so use it only in a network you trust.
+
 ### Latency
 
 The program shows how long its sound takes to leave the computer, as far as the sound system knows. To

@@ -29,6 +29,27 @@ pub use unison::{unison_modes, UnisonMode};
 /// is 1.
 pub const FULL_SCALE: f64 = 60.0;
 
+/// Gains that the player can change while an engine sounds. 1 is the level fitted and set by ear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Mix {
+    /// Knocks of keys and hammers.
+    pub keys: f64,
+    /// Noises of the pedal, and the ring of the strings as the dampers leave them.
+    pub pedal: f64,
+    /// How strongly free strings answer to the others.
+    pub resonance: f64,
+}
+
+impl Default for Mix {
+    fn default() -> Self {
+        Self {
+            keys: 1.0,
+            pedal: 1.0,
+            resonance: 1.0,
+        }
+    }
+}
+
 pub trait Engine {
     /// `key` is a MIDI note number, `velocity` is 0..=1.
     fn note_on(&mut self, key: u8, velocity: f64);
@@ -36,6 +57,8 @@ pub trait Engine {
     fn note_off(&mut self, key: u8);
     /// Sustain pedal, from 0 (up) to 1 (down). In between, the dampers touch the strings lightly.
     fn pedal(&mut self, position: f64);
+    /// Noises that already sound keep their level.
+    fn mix(&mut self, mix: Mix);
     /// Overwrites both buffers. Must not allocate, lock or do I/O.
     fn process(&mut self, left: &mut [f32], right: &mut [f32]);
 }

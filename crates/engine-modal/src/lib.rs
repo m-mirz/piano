@@ -2,7 +2,7 @@
 //! hammer.
 use piano_core::{
     hammer_speed, partial_count, residual_force, Contact, Convolver, Damper, Engine, ForcePulse,
-    Hammer, ModeStep, Noises, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
+    Hammer, Mix, ModeStep, Noises, NoteParams, Resonance, Soundboard, Widener, FIRST_KEY, LAST_KEY,
 };
 use std::ops::RangeInclusive;
 
@@ -240,6 +240,13 @@ impl Engine for ModalEngine {
         self.resonance.pedal(position);
         for note in &mut self.notes {
             note.damp(|d| d.pedal(position));
+        }
+    }
+
+    fn mix(&mut self, mix: Mix) {
+        self.resonance.mix(mix);
+        if let Some(noises) = &mut self.noises {
+            noises.mix(mix);
         }
     }
 

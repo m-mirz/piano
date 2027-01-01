@@ -3,7 +3,7 @@ use crate::BLOCK;
 /// Loudest sample that leaves the limiter.
 const CEILING: f32 = 0.95;
 /// Share of the way back to full level per block: some 0.3 s.
-const RECOVERY: f32 = 0.01;
+const RECOVERY: f32 = BLOCK as f32 / 12_800.0;
 
 /// Turns loud passages down smoothly instead of cutting off their peaks. Looks one block ahead, so
 /// it delays the sound by as much.
@@ -57,12 +57,12 @@ mod tests {
             level * (i as f32 * 0.05).sin()
         };
         let mut last = [0.0; 2 * BLOCK];
-        for b in 0..200 {
+        for b in 0..40_000 / BLOCK {
             let block = std::array::from_fn(|i| sound(2 * BLOCK * b + i));
             let mut out = block;
             limiter.process(&mut out);
             assert!(out.iter().all(|x| x.abs() <= CEILING + 1e-6));
-            if b < 30 {
+            if BLOCK * b < 4_000 {
                 assert_eq!(out, last);
             }
             last = block;

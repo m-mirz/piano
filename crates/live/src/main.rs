@@ -17,9 +17,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
-const BLOCK: usize = 128;
-/// In milliseconds: four blocks.
-const DEFAULT_BUFFER: f64 = 4e3 * BLOCK as f64 / RATE as f64;
+const BLOCK: usize = 32;
+/// In milliseconds. Dense playing needs about 2, the rest is for interruptions by other programs.
+const DEFAULT_BUFFER: f64 = 5.0;
 const NAMES: [&str; 2] = ["modal", "commuted"];
 /// Bridge force in newtons to full scale at 0 dB.
 const OUTPUT_GAIN: f32 = 1.0 / FULL_SCALE as f32;
@@ -30,7 +30,7 @@ const FADE: u32 = 10 * RATE / BLOCK as u32;
 #[derive(Default)]
 struct Status {
     dropouts: AtomicU32,
-    /// Largest share of a block's time spent on computing it, in per mille.
+    /// Largest share of the buffer's time spent on computing a block, in per mille.
     load: AtomicU32,
     /// Blocks that the limiter turned down.
     limited: AtomicU32,
@@ -149,7 +149,7 @@ fn play(mut player: Player, mut output: Output, queue: &Queue, status: &Status) 
         eprintln!("The system gives this program no priority: other programs may cause dropouts.");
     }
     let mut out = [0f32; 2 * BLOCK];
-    let time = BLOCK as f64 / f64::from(RATE);
+    let time = output.sizes().0 as f64 / f64::from(RATE);
     loop {
         let start = Instant::now();
         while let Some(message) = queue.receive() {
@@ -194,7 +194,7 @@ fn main() -> Result<(), String> {
     };
     let volume = number(-10.0)?;
     // A longer buffer bridges longer interruptions, but keys respond later.
-    let buffer = number(DEFAULT_BUFFER)?.clamp(5.0, 200.0);
+    let buffer = number(DEFAULT_BUFFER)?.clamp(2.0, 200.0);
     let device = args.next().unwrap_or_else(|| "default".into());
 
     let fs = RATE.into();
@@ -272,7 +272,7 @@ fn main() -> Result<(), String> {
             if asked || dropouts > 0 || limited > 0 || shown != Some(engine) || load > 700 {
                 shown = Some(engine);
                 eprintln!(
-                    "{}: busiest block took {:.0} % of its time, {dropouts} dropouts, {limited} blocks turned down, latency up to {:.0} ms",
+                    "{}: busiest block took {:.0} % of the buffer's time, {dropouts} dropouts, {limited} blocks turned down, latency up to {:.0} ms",
                     if test { "test" } else { NAMES[engine as usize] },
                     f64::from(load) / 10.0,
                     1e3 * f64::from(latency) / f64::from(RATE)

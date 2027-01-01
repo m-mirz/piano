@@ -29,8 +29,12 @@ Type and press Enter:
 | `q` | quit |
 
 `cargo run --release -p live -- -20 40` starts at -20 dB with a buffer of 40 ms. The defaults are -10 dB
-and 11 ms. A longer buffer helps against dropouts, which are likely without the priority described
-below, but keys respond later. The name of an ALSA sound device may follow.
+and 5 ms. A longer buffer helps against dropouts, which are likely without the priority described
+below, but keys respond later. Try 8 or 11 ms if other programs keep the processor busy.
+
+The name of an ALSA sound device may follow. `aplay -l` lists the sound cards: with `plughw:2,0`, the
+program plays straight to device 0 of card 2, and the sound leaves the computer a few milliseconds
+earlier. Other programs cannot use that card meanwhile.
 
 ### Latency
 

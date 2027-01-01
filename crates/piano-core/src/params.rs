@@ -196,29 +196,35 @@ impl NoteParams {
 /// Hammers of a grand piano, shared among the strings of the note.
 ///
 /// Masses are Stulov's (Kartofelev and Stulov, Acoustics High Tatras 2009, eq. 9). The felt is fitted
-/// to the Salamander Grand by analysis/tone.py. The recordings determine how long the hammer stays on
-/// the string better than stiffness and exponent each. The relaxation is a share of the published one
-/// (J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after Stulov 2003), whose
-/// fit turns negative for the top three keys; they get none.
+/// to the Salamander Grand by analysis/tone.py, above E4 on its own. The recordings determine how long
+/// the hammer stays on the string better than stiffness and exponent each. The relaxation is a share
+/// of the published one (J. O. Smith, "Physical Audio Signal Processing", section on hysteresis, after
+/// Stulov 2003), whose fit turns negative for the top three keys; they get none.
 fn hammer(key: u8) -> HammerParams {
     let n = f64::from(key - FIRST_KEY + 1);
     let share = 1.0 / f64::from(string_count(key));
-    let along = |ends: [f64; 3]| {
-        let [a, b, c] = ends;
-        interp_log(f64::from(key), &[(21.0, a), (64.0, b), (108.0, c)])
-    };
+    let along = |points| interp_log(f64::from(key), points);
     // Force in N at a fifth of a millimetre of compression, were it not for the hardening.
-    let force = interp_log(
-        f64::from(key),
-        &[(21.0, 0.334), (50.0, 1.08), (80.0, 3.8), (108.0, 165.0)],
-    );
-    let exponent = interp(f64::from(key), &[(21.0, 1.81), (64.0, 2.26), (108.0, 1.23)]);
+    let force = along(&[
+        (21.0, 0.334),
+        (50.0, 1.08),
+        (64.0, 1.94),
+        (84.0, 4.4),
+        (108.0, 175.0),
+    ]);
+    let exponent = interp(f64::from(key), &[(21.0, 1.81), (64.0, 2.26), (108.0, 2.26)]);
     HammerParams {
         mass: share * 1e-3 * (11.074 - 0.074 * n + 1e-4 * n * n),
         stiffness: share * force * 2e-4f64.powf(-exponent),
         exponent,
-        hardening: along([0.495e-3, 0.277e-3, 0.0602e-3]),
-        relaxation: along([0.254, 0.234, 0.409])
+        // By ear, the fitted 0.294 and 0.095 mm in the treble left hard strikes too dull.
+        hardening: along(&[
+            (21.0, 0.495e-3),
+            (64.0, 0.277e-3),
+            (84.0, 0.240e-3),
+            (108.0, 0.085e-3),
+        ]),
+        relaxation: along(&[(21.0, 0.254), (64.0, 0.234), (84.0, 0.028), (108.0, 0.081)])
             * 1e-6
             * (248.0 + 1.83 * n - 0.055 * n * n).max(0.0),
     }

@@ -10,19 +10,25 @@ at three, and the hammer's speed for each layer of the recordings. Hammer masses
 How much a partial grows from one layer to another depends neither on the soundboard nor on the
 microphones. So it counts on its own too, or errors of the gain would hide those of the hammer.
 
-Run from the repository root, after fetch_reference.py: .venv/bin/python analysis/tone.py
+Treble notes have few partials, so they count little among the others. With `treble`, the script holds the
+gain, the speeds and the felt up to E4 as the engines have them, and fits the felt above. Each recording then
+counts about the same, and the level of a note may not be off either. The exponent stays as at E4, as quite
+different ones fit about as well. The rest is searched globally, as it has many local solutions.
+
+Run from the repository root, after fetch_reference.py: .venv/bin/python analysis/tone.py [treble]
 """
 import os
 
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import itertools
 import subprocess
+import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
 import soundfile
-from scipy.optimize import least_squares
+from scipy.optimize import differential_evolution, least_squares
 
 from fetch_reference import LAYERED, LAYERS, SAMPLED
 from fetch_reference import OUT as REFERENCE
@@ -44,6 +50,20 @@ START = np.concatenate([np.log([0.46, 1.2, 6.6, 77]), np.full(3, 2.8), np.log(np
 WIDTH = np.concatenate([np.full(4, 1.5), np.full(3, 0.5), np.ones(6), np.full(5, 0.3)])
 # Longest contact from C5 up, in periods.
 LONGEST = 1.35
+
+# What the fit of the treble holds: gain in dB at KNOTS, speeds, and the felt as above at the keys given.
+GAIN = np.array([-23.0, -20.9, -17.2, -8.4, -0.6, 0.0, -2.2, -5.9, -7.8, -7.4,
+                 -6.8, -7.2, -6.2, -6.3, -8.6, -10.0, -13.9, -16.7, -22.5, -32.7])
+HELD_SPEEDS = np.array([0.46, 1.02, 1.53, 2.21, 3.83])
+HELD_FORCE = [21, 50, 64], np.log([0.334, 1.08, 1.94])
+HELD_EXPONENT = [21, 64], [1.81, 2.26]
+HELD_FELT = [21, 64], np.log([[0.254, 0.234], [0.495e-3, 0.277e-3]])
+# Where the treble is fitted. Bounds, and typical relaxation and hardening, which the fit is drawn to.
+TREBLE = [84, 108]
+TREBLE_BOUNDS = np.log([(1, 30), (4, 400), (0.005, 1), (0.005, 1), (5e-5, 1e-3), (5e-5, 1e-3)])
+TREBLE_START = np.log([0.06, 0.06, 2e-4, 2e-4])
+# Soft strikes stay longer than LONGEST allows, or they are too bright.
+TREBLE_LONGEST = 1.8
 
 
 def start(x, fs, f, pitch):
@@ -160,18 +180,73 @@ class Fit:
         return np.array([10 * np.log10(np.sum(10 ** (d["level"] / 10)) / np.sum(10 ** ((d["level"] - e) / 10)))
                          for d, e in zip(self.data, np.split(r, ends))])
 
-    def deviations(self, t):
-        force = self.hammers(t)
-        _, notes, r = self.gain(t, force)
+    def too_long(self, force, longest):
         # A hammer that stays for 1.5 periods cancels the fundamental, and harder strikes would be
         # softer. The recordings get louder with every layer.
         periods = 1e-3 * force[:, 0] * 440 * 2 ** ((self.keys - 69) / 12)
-        long = np.where(self.keys >= 72, np.maximum(periods - LONGEST, 0) / 0.05, 0)
-        def spare(r):
-            return np.sign(r) * SOFT * np.sqrt(2 * (np.sqrt(1 + (r / SOFT) ** 2) - 1))
+        return np.where(self.keys >= 72, np.maximum(periods - longest, 0) / 0.05, 0)
 
+    def deviations(self, t):
+        force = self.hammers(t)
+        _, notes, r = self.gain(t, force)
         away = (t - START) / WIDTH
-        return np.concatenate([spare(r) / 6, spare(np.clip(self.growth(force), -60, 60)) / 4, self.loudness(r) / 2, notes / 3, long, away])
+        return np.concatenate([spare(r) / 6, spare(np.clip(self.growth(force), -60, 60)) / 4, self.loudness(r) / 2,
+                               notes / 3, self.too_long(force, LONGEST), away])
+
+
+def spare(r):
+    return np.sign(r) * SOFT * np.sqrt(2 * (np.sqrt(1 + (r / SOFT) ** 2) - 1))
+
+
+class Treble(Fit):
+    """The felt above E4, with all else held."""
+
+    def __init__(self, data):
+        super().__init__(data)
+        sizes = np.array([len(d["f"]) for d in data])
+        self.owner = np.repeat(np.arange(len(data)), sizes)
+        pairs = np.bincount(self.pairs[0], minlength=len(data))
+        # Makes up for the number of partials, but not without limit.
+        def even(n):
+            return np.sqrt(np.clip(n[n > 0].mean() / np.maximum(n, 1), 0, 6))
+
+        self.weight, self.pair_weight = even(sizes)[self.owner], even(pairs)[self.pairs[0]]
+        self.high = np.nonzero(self.keys > HELD_FELT[0][-1])[0]
+        self.force = strikes([(d["key"], d["layer"] / 4 or 1 / 16) for d in data])
+        self.level = np.median(self.residual(self.force)[self.keys[self.owner] <= HELD_FELT[0][-1]])
+
+    def residual(self, force):
+        y = np.concatenate([d["level"] - s - f[1:][d["n"]] for d, s, f in zip(self.data, self.string, force)])
+        return y - self.a[:, :len(KNOTS)] @ GAIN
+
+    def hammers(self, t):
+        t, i = t.reshape(3, -1), self.high
+        keys = self.keys[i]
+        force = np.exp(np.interp(keys, HELD_FORCE[0] + TREBLE, np.concatenate([HELD_FORCE[1], t[0]])))
+        exponent = np.interp(keys, *HELD_EXPONENT)
+        relaxation, hardening = (np.exp(np.interp(keys, HELD_FELT[0] + TREBLE, np.concatenate([held, new])))
+                                 for held, new in zip(HELD_FELT[1], t[1:]))
+        out = self.force.copy()
+        out[i] = strikes(np.stack([keys, HELD_SPEEDS[self.layers[i]], force * STEP**-exponent, exponent, hardening,
+                                   self.relaxation[i] * relaxation, self.mass[i]], 1))
+        return out
+
+    def cost(self, t):
+        force = self.hammers(t)
+        r = self.residual(force) - self.level
+        growth = spare(np.clip(self.growth(force), -60, 60))
+        return 0.5 * np.sum(np.concatenate([self.weight * spare(r) / 6, self.pair_weight * growth / 4,
+                                            self.loudness(r) / 2, self.too_long(force, TREBLE_LONGEST),
+                                            t[2:] - TREBLE_START]) ** 2)
+
+
+def treble(data):
+    found = differential_evolution(Treble(data).cost, TREBLE_BOUNDS, popsize=10, maxiter=70, tol=1e-3, polish=False, rng=0)
+    force, relaxation, hardening = np.exp(found.x).reshape(3, -1)
+    for name, values in ((f"Force at {1e3 * STEP:g} mm in N", force), ("Share of the published relaxation", relaxation),
+                         ("Hardening in mm", 1e3 * hardening)):
+        print(f"{name}:", ", ".join(f"({k}, {v:.3g})" for k, v in zip(TREBLE, values)))
+    print(f"Cost: {found.fun:.0f}")
 
 
 def main():
@@ -181,7 +256,10 @@ def main():
     table = {int(r[0]): (float(r[1]), float(r[2])) for r in (row.split(",") for row in rows)}
     jobs = [(n, layer, table) for n in SAMPLED for layer in (LAYERS if n in LAYERED else [8])]
     with ProcessPoolExecutor(6) as pool:
-        fit = Fit([d for d in pool.map(measure, jobs) if len(d["f"])])
+        data = [d for d in pool.map(measure, jobs) if len(d["f"])]
+    if sys.argv[1:] == ["treble"]:
+        return treble(data)
+    fit = Fit(data)
     ends = [np.zeros(len(START)) for _ in range(3)]
     ends[1][:4] = 0.7
     ends[2][:4] = -0.7
